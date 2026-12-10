@@ -349,3 +349,37 @@ word never enrolls it, and the second one puts it at rank 1 for both
 the prefix and the next-word slot. That is the designed cost of not
 learning one-off typos. Seeding the model from a chat export removes
 it for every word the user already uses, `playlists` included.
+
+## Session 6 (2026-12-10)
+
+### 17
+- Input: `Well this is akw`
+- Suggestions: 1. awkward 2. awkwardly 3. awk 4. awkwardness 5. awake
+- Chosen: 1 (awkward), hit at rank 1
+
+## Session 6 summary (2026-12-10)
+
+- 1 exchange: 1 hit at rank 1. Shipped-engine replay is now 8/16 (case 16
+  now hits at rank 4 after the expanded vocabulary; case 17 misses).
+  Case 17 in `tools/game-cases.mjs`.
+
+```
+#17 "Well this is akw"  strip: away | always | awful | aw | aware | akw
+```
+
+Miss, exposing a combination of typo-layer scope and context blind spots:
+
+- **Typo matching skips `words-ext`.** `awkward` is in `words-ext-en.js`
+  (rank 1690 of `words-ext`, count 12124 — outside the 3000-word
+  `words-en.js` core). Because `prediction.js` skips `e.ext` on the typo
+  pass, `awkward` is never evaluated at all, even though
+  `withinOneEditPrefix('awkward', 'akw')` matches it as a skipped-letter
+  prefix (`a[w]kw`, despite having no transposition rule for `akw` -> `awk`).
+- **Context and unigram frequency drown it out anyway.** No word starts
+  with `akw`, so the entire strip is core typo matches — mostly `aw*`
+  words matched by treating `k` as an extra letter (`away` 937967,
+  `always` 791522, `awful` 65889, `aw` 45229, `aware` 44359). Neither
+  `is -> awkward` nor `this is -> awkward` is in the bigram/trigram
+  tables, so even if `words-ext` entered the typo pass, flat
+  `EDIT_PENALTY` plus unigram backoff would still rank all five core
+  `aw*` words ahead of `awkward` (12124).
