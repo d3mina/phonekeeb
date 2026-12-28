@@ -650,6 +650,9 @@ try {
     { ts: BASE_TS + 900, text: 'we felt awkard yesterday' },
     { ts: BASE_TS + 905, text: '*awkward' },
   ]);
+  writeJsonl(path.join(copiedDir, 'gpt.jsonl'), [
+    { ts: BASE_TS + 950, src: 'gpt', text: 'explain how the compiler optimizes loops' },
+  ]);
   writeJsonl(path.join(copiedDir, 'cleaned-messages.jsonl'), [
     { ts: BASE_TS + 999, src: 'decoy', text: 'decoyword should never be ingested' },
   ]);
@@ -662,7 +665,8 @@ try {
   check(
     'standalone zero-arg "dotnet personal-typos.cs analyze" succeeds outside repo',
     standaloneAnalyze.status === 0 &&
-      standaloneAnalyze.stdout.includes('Input files: 2 (auto-discovered next to script)'),
+      standaloneAnalyze.stdout.includes('Input files: 3 (auto-discovered next to script)') &&
+      standaloneAnalyze.stdout.includes('source gpt: 1 messages (ai, weight=0.5)'),
     standaloneAnalyze.stderr || standaloneAnalyze.stdout,
   );
 
@@ -677,7 +681,7 @@ try {
   check(
     'standalone zero-arg "dotnet personal-typos.cs apply" succeeds outside repo',
     standaloneApply.status === 0 &&
-      standaloneApply.stdout.includes('Input files: 2 (auto-discovered next to script)'),
+      standaloneApply.stdout.includes('Input files: 3 (auto-discovered next to script)'),
     standaloneApply.stderr || standaloneApply.stdout,
   );
 
@@ -689,17 +693,20 @@ try {
 
   const standaloneDiscord = standaloneCleaned.find((m) => m.src === 'discord');
   const standaloneSignal = standaloneCleaned.find((m) => m.src === 'signal');
+  const standaloneGpt = standaloneCleaned.find((m) => m.src === 'gpt');
 
   check(
-    'standalone apply restores Czech diacritics, repairs *awkward, enrolls "jj", and skips decoy cleaned-messages.jsonl',
-    standaloneCleaned.length === 7 &&
+    'standalone apply restores Czech diacritics, repairs *awkward, tags src="gpt" as ai (0.5), enrolls "jj", and skips decoy cleaned-messages.jsonl',
+    standaloneCleaned.length === 8 &&
       !standaloneCleaned.some((m) => m.src === 'decoy') &&
+      standaloneGpt?.kind === 'ai' &&
+      standaloneGpt?.weight === 0.5 &&
       JSON.stringify(standaloneDiscord?.segments) ===
         JSON.stringify([['we', 'felt', 'awkward', 'yesterday']]) &&
       JSON.stringify(standaloneSignal?.segments) ===
         JSON.stringify([['jj', 'myslím', 'že', 'už', 'půjdu', 'domů', 'na', 'kafíčko']]) &&
       standaloneApproved.counts?.jj === 6,
-    JSON.stringify({ discord: standaloneDiscord, signal: standaloneSignal, approved: standaloneApproved.counts }),
+    JSON.stringify({ discord: standaloneDiscord, signal: standaloneSignal, gpt: standaloneGpt, approved: standaloneApproved.counts }),
   );
 } finally {
   rmSync(tmpDir, { recursive: true, force: true });

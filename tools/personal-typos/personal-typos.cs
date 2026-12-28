@@ -1258,15 +1258,18 @@ internal sealed class CorpusLoadStats
 internal static class CorpusReader
 {
     public static bool IsAiSource(string src) =>
-        src is "claude" or "chatgpt";
+        src is "claude" or "chatgpt" or "gpt" or "openai" or "anthropic" or "gemini" ||
+        src.StartsWith("gpt-", StringComparison.Ordinal) ||
+        src.StartsWith("claude-", StringComparison.Ordinal);
 
     public static string InferSourceFromPath(string filePath)
     {
         string stem = Path.GetFileNameWithoutExtension(filePath).ToLowerInvariant();
         if (stem.Contains("signal", StringComparison.Ordinal)) return "signal";
         if (stem.Contains("discord", StringComparison.Ordinal)) return "discord";
-        if (stem.Contains("claude", StringComparison.Ordinal)) return "claude";
+        if (stem.Contains("claude", StringComparison.Ordinal) || stem.Contains("anthropic", StringComparison.Ordinal)) return "claude";
         if (stem.Contains("chatgpt", StringComparison.Ordinal) || stem.Contains("openai", StringComparison.Ordinal)) return "chatgpt";
+        if (stem.Equals("gpt", StringComparison.Ordinal) || stem.StartsWith("gpt-", StringComparison.Ordinal) || stem.StartsWith("gpt_", StringComparison.Ordinal)) return "gpt";
 
         var sb = new StringBuilder(stem.Length);
         foreach (char c in stem)
