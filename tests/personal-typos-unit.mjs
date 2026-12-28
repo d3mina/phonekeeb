@@ -1,25 +1,27 @@
-// Synthetic unit test suite for tools/personal-typos.cs (Phase 1.5).
+// Synthetic unit test suite for tools/personal-typos/personal-typos.cs (Phase 1.5).
 // Generates temporary EN+CS JSONL fixtures in os.tmpdir(), exercises both
-// 'analyze' and 'apply' subcommands, and verifies:
+// explicit-path and standalone copied-folder zero-argument modes, and verifies:
 //   1. Flexible ts formats (Unix sec int/float, Unix ms, ISO-8601) + src inference
 //   2. Discord/Signal *correction repair within <= 45s (and guards > 45s, cross-src, *markdown*)
 //   3. Inline/fenced code and technical token stripping (camelCase, snake_case, --flags, hex/digits)
 //   4. Unambiguous stripped-Czech restoration ("uz" -> "už", "kaficko" -> "kafíčko", CS_COLLOQ, -li)
 //   5. Ambiguous Czech homograph disambiguation ("ze"/"že", "dal"/"dál", "rad"/"rád", "domu"/"domů", "ji"/"jí", "mam"/"mám", "mel"/"měl")
 //   6. KEEP jokes/slang ("smol", "kafickoo", "jj", "njn") vs auto-dropped slips ("thw", "flurp") vs DROP habitual typos ("teh")
-//   7. MAP:<target> overrides, zero-false-bigram segment splitting, stdout privacy, and PersonalModel enrollment.
+//   7. MAP:<target> overrides, zero-false-bigram segment splitting, stdout privacy, and PersonalModel enrollment
+//   8. Standalone copied-folder execution outside the repo with default local *.jsonl discovery.
 //
 // Run: node tests/personal-typos-unit.mjs
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PersonalModel, isValidWord } from '../engine/index.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const toolPath = path.join(rootDir, 'tools', 'personal-typos.cs');
+const bundleDir = path.join(rootDir, 'tools', 'personal-typos');
+const toolPath = path.join(bundleDir, 'personal-typos.cs');
 
 let failures = 0;
 function check(name, ok, detail = '') {
@@ -616,6 +618,88 @@ try {
       pm.pinned.has('zebřičko') &&
       !pm.uni.has('teh') &&
       !pm.bi.get('fixed')?.has('broken'),
+  );
+
+  // --- Standalone copied-folder test (outside phonekeeb repo, zero flags/args) ---
+  const copiedDir = path.join(tmpDir, 'outside-copy', 'personal-typos');
+  cpSync(bundleDir, copiedDir, { recursive: true });
+  const copiedTool = path.join(copiedDir, 'personal-typos.cs');
+
+  check(
+    'copied standalone folder contains personal-typos.cs and all 6 bundled data/*.js files',
+    existsSync(copiedTool) &&
+      existsSync(path.join(copiedDir, 'data', 'words-en.js')) &&
+      existsSync(path.join(copiedDir, 'data', 'words-ext-en.js')) &&
+      existsSync(path.join(copiedDir, 'data', 'words-cs.js')) &&
+      existsSync(path.join(copiedDir, 'data', 'words-ext-cs.js')) &&
+      existsSync(path.join(copiedDir, 'data', 'bigrams-en.js')) &&
+      existsSync(path.join(copiedDir, 'data', 'bigrams-cs.js')),
+  );
+
+  // Drop *.jsonl files directly next to personal-typos.cs, plus a decoy
+  // cleaned-messages.jsonl that auto-discovery must ignore.
+  const copySignalRows = [];
+  for (let i = 0; i < 6; i++) {
+    copySignalRows.push({
+      ts: BASE_TS + (i % 3) * DAY + 500 + i,
+      text: 'jj myslim ze uz pujdu domu na kaficko',
+    });
+  }
+  writeJsonl(path.join(copiedDir, 'signal.jsonl'), copySignalRows);
+  writeJsonl(path.join(copiedDir, 'discord.jsonl'), [
+    { ts: BASE_TS + 900, text: 'we felt awkard yesterday' },
+    { ts: BASE_TS + 905, text: '*awkward' },
+  ]);
+  writeJsonl(path.join(copiedDir, 'cleaned-messages.jsonl'), [
+    { ts: BASE_TS + 999, src: 'decoy', text: 'decoyword should never be ingested' },
+  ]);
+
+  const standaloneAnalyze = spawnSync(
+    dotnetBin,
+    ['personal-typos.cs', 'analyze'],
+    { encoding: 'utf8', cwd: copiedDir },
+  );
+  check(
+    'standalone zero-arg "dotnet personal-typos.cs analyze" succeeds outside repo',
+    standaloneAnalyze.status === 0 &&
+      standaloneAnalyze.stdout.includes('Input files: 2 (auto-discovered next to script)'),
+    standaloneAnalyze.stderr || standaloneAnalyze.stdout,
+  );
+
+  const standaloneReview = path.join(copiedDir, 'personal-work', 'review-words.tsv');
+  check('standalone analyze writes personal-work/review-words.tsv next to script', existsSync(standaloneReview));
+
+  const standaloneApply = spawnSync(
+    dotnetBin,
+    ['personal-typos.cs', 'apply'],
+    { encoding: 'utf8', cwd: copiedDir },
+  );
+  check(
+    'standalone zero-arg "dotnet personal-typos.cs apply" succeeds outside repo',
+    standaloneApply.status === 0 &&
+      standaloneApply.stdout.includes('Input files: 2 (auto-discovered next to script)'),
+    standaloneApply.stderr || standaloneApply.stdout,
+  );
+
+  const standaloneCleaned = readFileSync(path.join(copiedDir, 'personal-work', 'cleaned-messages.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l));
+  const standaloneApproved = JSON.parse(readFileSync(path.join(copiedDir, 'personal-work', 'approved-words.json'), 'utf8'));
+
+  const standaloneDiscord = standaloneCleaned.find((m) => m.src === 'discord');
+  const standaloneSignal = standaloneCleaned.find((m) => m.src === 'signal');
+
+  check(
+    'standalone apply restores Czech diacritics, repairs *awkward, enrolls "jj", and skips decoy cleaned-messages.jsonl',
+    standaloneCleaned.length === 7 &&
+      !standaloneCleaned.some((m) => m.src === 'decoy') &&
+      JSON.stringify(standaloneDiscord?.segments) ===
+        JSON.stringify([['we', 'felt', 'awkward', 'yesterday']]) &&
+      JSON.stringify(standaloneSignal?.segments) ===
+        JSON.stringify([['jj', 'myslím', 'že', 'už', 'půjdu', 'domů', 'na', 'kafíčko']]) &&
+      standaloneApproved.counts?.jj === 6,
+    JSON.stringify({ discord: standaloneDiscord, signal: standaloneSignal, approved: standaloneApproved.counts }),
   );
 } finally {
   rmSync(tmpDir, { recursive: true, force: true });

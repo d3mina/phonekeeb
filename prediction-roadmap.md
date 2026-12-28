@@ -128,7 +128,8 @@ comes from, and where the user's own typing history becomes a moat. Game
 case 12 is the argument in one line: a greeting is followed by a name,
 and no corpus holds either the greeting form or the nickname. The
 store itself is now well built, so two pieces remain. Clean and restore
-chat exports via `tools/personal-typos.cs` (`tools/personal-typos.md`,
+chat exports via the self-contained `tools/personal-typos/` bundle
+(`tools/personal-typos/personal-typos.cs` and `tools/personal-typos/README.md`,
 shipped 2026-12-28 for Phase 1.5 typo review, `*correction` repair, and
 Czech diacritic restoration), seed the model (`tools/build-personal.py`,
 still unwritten), then tune the blend weight, which has never been tuned

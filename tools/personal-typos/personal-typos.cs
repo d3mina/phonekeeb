@@ -1,9 +1,14 @@
 // Personal corpus typo filter and Czech diacritic restorer (Phase 1.5).
-// Single-file .NET 11 app with zero NuGet packages and zero external binaries.
+// Self-contained single-file .NET 11 app with zero NuGet packages and zero external binaries.
 //
-// Usage:
-//   dotnet tools/personal-typos.cs analyze --out-dir ./personal-work <files.jsonl...>
-//   dotnet tools/personal-typos.cs apply --review ./personal-work/review-words.tsv \
+// Standalone folder workflow (after copying this folder anywhere and placing *.jsonl next to it):
+//   dotnet personal-typos.cs analyze
+//   # edit personal-work/review-words.tsv
+//   dotnet personal-typos.cs apply
+//
+// Explicit paths workflow:
+//   dotnet tools/personal-typos/personal-typos.cs analyze --out-dir ./personal-work <files.jsonl...>
+//   dotnet tools/personal-typos/personal-typos.cs apply --review ./personal-work/review-words.tsv \
 //       --out ./personal-work/cleaned-messages.jsonl <files.jsonl...>
 
 using System.Buffers;
@@ -84,7 +89,9 @@ internal sealed class CliOptions
 {
     public string Command = "";
     public string? RepoPath;
-    public string OutDir = "./personal-work";
+    public string? DataPath;
+    public string OutDir = "";
+    public bool ExplicitOutDir;
     public string? OutFile;
     public string? ReviewFile;
     public string? ApprovedOutFile;
@@ -95,6 +102,7 @@ internal sealed class CliOptions
     public double DropHintRatio = 15.0;
     public double CorrectionWindowSec = 45.0;
     public double AiWeight = 0.5;
+    public bool AutoDiscoveredInputs;
     public readonly List<string> InputFiles = [];
 }
 
@@ -111,10 +119,12 @@ internal static class PersonalTyposApp
             return 0;
         }
 
+        string scriptDir = GetScriptDirectory();
+
         CliOptions opts;
         try
         {
-            opts = ParseArgs(args);
+            opts = ParseArgs(args, scriptDir);
         }
         catch (ArgumentException ex)
         {
@@ -123,10 +133,10 @@ internal static class PersonalTyposApp
             return 2;
         }
 
-        string repoRoot;
+        string dataDir;
         try
         {
-            repoRoot = ResolveRepoRoot(opts.RepoPath);
+            dataDir = ResolveDataDir(opts.DataPath, opts.RepoPath, scriptDir);
         }
         catch (Exception ex)
         {
@@ -134,7 +144,7 @@ internal static class PersonalTyposApp
             return 2;
         }
 
-        var lexicon = PhonekeebLexicon.Load(repoRoot);
+        var lexicon = PhonekeebLexicon.LoadFromDataDir(dataDir);
         var loadStats = new CorpusLoadStats();
         var rawMessages = CorpusReader.LoadAndApplySelfCorrections(
             opts.InputFiles,
@@ -161,19 +171,35 @@ internal static class PersonalTyposApp
         return RunApply(opts, lexicon, segmented, englishContextTailOov, loadStats);
     }
 
-    private static void PrintUsage(TextWriter writer)
+    private static string GetScriptDirectory()
     {
-        writer.WriteLine("Usage:");
-        writer.WriteLine("  dotnet tools/personal-typos.cs analyze [--repo <path>] [--out-dir <dir>]");
-        writer.WriteLine("      [--min-count 5] [--min-days 3] [--joke-count 15]");
-        writer.WriteLine("      [--correction-window 45] [--ai-weight 0.5] <files.jsonl...>");
-        writer.WriteLine();
-        writer.WriteLine("  dotnet tools/personal-typos.cs apply [--repo <path>] --review <review-words.tsv>");
-        writer.WriteLine("      --out <cleaned-messages.jsonl> [--approved-out <approved-words.json>]");
-        writer.WriteLine("      [--correction-window 45] [--ai-weight 0.5] <files.jsonl...>");
+        if (AppContext.GetData("EntryPointFileDirectoryPath") is string entryDir &&
+            !string.IsNullOrWhiteSpace(entryDir) &&
+            Directory.Exists(entryDir))
+        {
+            return Path.GetFullPath(entryDir);
+        }
+        return Directory.GetCurrentDirectory();
     }
 
-    private static CliOptions ParseArgs(string[] args)
+    private static void PrintUsage(TextWriter writer)
+    {
+        writer.WriteLine("Usage (inside a copied standalone folder with *.jsonl next to personal-typos.cs):");
+        writer.WriteLine("  dotnet personal-typos.cs analyze");
+        writer.WriteLine("  dotnet personal-typos.cs apply");
+        writer.WriteLine();
+        writer.WriteLine("Full options:");
+        writer.WriteLine("  dotnet personal-typos.cs analyze [--data <dir> | --repo <path>] [--out-dir <dir>]");
+        writer.WriteLine("      [--min-count 5] [--min-days 3] [--joke-count 15]");
+        writer.WriteLine("      [--correction-window 45] [--ai-weight 0.5] [files.jsonl...]");
+        writer.WriteLine();
+        writer.WriteLine("  dotnet personal-typos.cs apply [--data <dir> | --repo <path>]");
+        writer.WriteLine("      [--review <review-words.tsv>] [--out <cleaned-messages.jsonl>]");
+        writer.WriteLine("      [--approved-out <approved-words.json>] [--correction-window 45]");
+        writer.WriteLine("      [--ai-weight 0.5] [files.jsonl...]");
+    }
+
+    private static CliOptions ParseArgs(string[] args, string scriptDir)
     {
         var opts = new CliOptions { Command = args[0].ToLowerInvariant() };
         if (opts.Command is not ("analyze" or "apply"))
@@ -203,8 +229,12 @@ internal static class PersonalTyposApp
                     case "--repo":
                         opts.RepoPath = NextVal();
                         break;
+                    case "--data":
+                        opts.DataPath = NextVal();
+                        break;
                     case "--out-dir":
                         opts.OutDir = NextVal();
+                        opts.ExplicitOutDir = true;
                         break;
                     case "--out":
                         opts.OutFile = NextVal();
@@ -246,25 +276,109 @@ internal static class PersonalTyposApp
             }
         }
 
+        // When no input .jsonl paths are passed explicitly, auto-discover all
+        // source *.jsonl files sitting next to personal-typos.cs (falling back
+        // to the current working directory if none sit next to the script).
         if (opts.InputFiles.Count == 0)
         {
-            throw new ArgumentException("Provide at least one input .jsonl file.");
+            opts.AutoDiscoveredInputs = true;
+            if (!opts.ExplicitOutDir)
+                opts.OutDir = Path.Combine(scriptDir, "personal-work");
+
+            string? resolvedOutFull = opts.OutFile is not null
+                ? Path.GetFullPath(opts.OutFile)
+                : (opts.Command == "apply" ? Path.GetFullPath(Path.Combine(opts.OutDir, "cleaned-messages.jsonl")) : null);
+
+            var discovered = DiscoverInputJsonlFiles(scriptDir, resolvedOutFull);
+            string cwd = Path.GetFullPath(Directory.GetCurrentDirectory());
+            if (discovered.Count == 0 && !PathsEqual(scriptDir, cwd))
+            {
+                discovered = DiscoverInputJsonlFiles(cwd, resolvedOutFull);
+                if (discovered.Count > 0 && !opts.ExplicitOutDir)
+                    opts.OutDir = Path.Combine(cwd, "personal-work");
+            }
+
+            if (discovered.Count == 0)
+            {
+                throw new ArgumentException(
+                    $"No input .jsonl files found next to personal-typos.cs ('{scriptDir}'). Place your *.jsonl files there or pass <files.jsonl...> paths.");
+            }
+            opts.InputFiles.AddRange(discovered);
         }
-        foreach (string f in opts.InputFiles)
+        else
         {
-            if (!File.Exists(f))
-                throw new ArgumentException($"Input file not found: '{f}'.");
+            if (!opts.ExplicitOutDir)
+                opts.OutDir = "./personal-work";
+
+            foreach (string f in opts.InputFiles)
+            {
+                if (!File.Exists(f))
+                    throw new ArgumentException($"Input file not found: '{f}'.");
+            }
         }
 
         if (opts.Command == "apply")
         {
-            opts.ReviewFile ??= Path.Combine(opts.OutDir, "review-words.tsv");
+            if (opts.ReviewFile is null)
+            {
+                string candidateInOutDir = Path.Combine(opts.OutDir, "review-words.tsv");
+                string candidateNextToScript = Path.Combine(scriptDir, "review-words.tsv");
+                string candidateNextToScriptWork = Path.Combine(scriptDir, "personal-work", "review-words.tsv");
+                if (File.Exists(candidateInOutDir))
+                    opts.ReviewFile = candidateInOutDir;
+                else if (File.Exists(candidateNextToScriptWork))
+                    opts.ReviewFile = candidateNextToScriptWork;
+                else if (File.Exists(candidateNextToScript))
+                    opts.ReviewFile = candidateNextToScript;
+                else
+                    opts.ReviewFile = candidateInOutDir;
+            }
+
             if (!File.Exists(opts.ReviewFile))
-                throw new ArgumentException($"Review TSV file not found: '{opts.ReviewFile}'.");
+                throw new ArgumentException($"Review TSV file not found: '{opts.ReviewFile}'. Run 'analyze' first.");
+
             opts.OutFile ??= Path.Combine(opts.OutDir, "cleaned-messages.jsonl");
         }
 
         return opts;
+    }
+
+    private static List<string> DiscoverInputJsonlFiles(string dir, string? excludedOutFullPath)
+    {
+        if (!Directory.Exists(dir)) return [];
+        var result = new List<string>();
+        foreach (string file in Directory.EnumerateFiles(dir, "*.jsonl", SearchOption.TopDirectoryOnly))
+        {
+            string full = Path.GetFullPath(file);
+            if (excludedOutFullPath is not null && PathsEqual(full, excludedOutFullPath))
+                continue;
+
+            string fileName = Path.GetFileName(full);
+            if (IsGeneratedCleanedFileName(fileName))
+                continue;
+
+            result.Add(full);
+        }
+        result.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(Path.GetFileName(a), Path.GetFileName(b)));
+        return result;
+    }
+
+    private static bool IsGeneratedCleanedFileName(string fileName)
+    {
+        return fileName.Equals("cleaned-messages.jsonl", StringComparison.OrdinalIgnoreCase) ||
+               fileName.StartsWith("cleaned-", StringComparison.OrdinalIgnoreCase) ||
+               fileName.EndsWith("-cleaned.jsonl", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool PathsEqual(string a, string b)
+    {
+        StringComparison cmp = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        return string.Equals(
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)),
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)),
+            cmp);
     }
 
     private static int ParsePositiveInt(string flag, string raw)
@@ -288,24 +402,47 @@ internal static class PersonalTyposApp
         return v;
     }
 
-    private static string ResolveRepoRoot(string? explicitRepo)
+    private static string ResolveDataDir(string? explicitData, string? explicitRepo, string scriptDir)
     {
-        static bool HasEngineData(string dir) =>
-            File.Exists(Path.Combine(dir, "engine", "data", "words-en.js")) &&
-            File.Exists(Path.Combine(dir, "engine", "data", "words-cs.js")) &&
-            File.Exists(Path.Combine(dir, "engine", "data", "bigrams-cs.js"));
+        static bool HasLexiconFiles(string dir) =>
+            File.Exists(Path.Combine(dir, "words-en.js")) &&
+            File.Exists(Path.Combine(dir, "words-ext-en.js")) &&
+            File.Exists(Path.Combine(dir, "words-cs.js")) &&
+            File.Exists(Path.Combine(dir, "words-ext-cs.js")) &&
+            File.Exists(Path.Combine(dir, "bigrams-en.js")) &&
+            File.Exists(Path.Combine(dir, "bigrams-cs.js"));
+
+        if (!string.IsNullOrWhiteSpace(explicitData))
+        {
+            string full = Path.GetFullPath(explicitData);
+            if (HasLexiconFiles(full)) return full;
+            string subData = Path.Combine(full, "data");
+            if (HasLexiconFiles(subData)) return subData;
+            string subEngine = Path.Combine(full, "engine", "data");
+            if (HasLexiconFiles(subEngine)) return subEngine;
+            throw new DirectoryNotFoundException($"Directory '{full}' does not contain words-{{en,cs}}.js and bigrams-{{en,cs}}.js.");
+        }
 
         if (!string.IsNullOrWhiteSpace(explicitRepo))
         {
             string full = Path.GetFullPath(explicitRepo);
-            if (!HasEngineData(full))
-                throw new DirectoryNotFoundException($"Directory '{full}' does not contain engine/data/words-{{en,cs}}.js.");
-            return full;
+            string engineData = Path.Combine(full, "engine", "data");
+            if (HasLexiconFiles(engineData)) return engineData;
+            string subData = Path.Combine(full, "data");
+            if (HasLexiconFiles(subData)) return subData;
+            if (HasLexiconFiles(full)) return full;
+            throw new DirectoryNotFoundException($"Directory '{full}' does not contain engine/data/words-{{en,cs}}.js.");
         }
 
+        // 1. Check bundled ./data/ or flat files sitting directly next to personal-typos.cs.
+        string bundledData = Path.Combine(scriptDir, "data");
+        if (HasLexiconFiles(bundledData)) return bundledData;
+        if (HasLexiconFiles(scriptDir)) return scriptDir;
+
+        // 2. Fall back to walking parent directories for engine/data/ inside phonekeeb.
         var probes = new List<string?>
         {
-            AppContext.GetData("EntryPointFileDirectoryPath") as string,
+            scriptDir,
             Directory.GetCurrentDirectory(),
             AppContext.BaseDirectory,
         };
@@ -316,14 +453,18 @@ internal static class PersonalTyposApp
             DirectoryInfo? cur = new(Path.GetFullPath(start));
             while (cur is not null)
             {
-                if (HasEngineData(cur.FullName))
-                    return cur.FullName;
+                string engineData = Path.Combine(cur.FullName, "engine", "data");
+                if (HasLexiconFiles(engineData))
+                    return engineData;
+                string localData = Path.Combine(cur.FullName, "data");
+                if (HasLexiconFiles(localData))
+                    return localData;
                 cur = cur.Parent;
             }
         }
 
         throw new DirectoryNotFoundException(
-            "Could not auto-detect phonekeeb repo root containing engine/data/. Pass --repo <path>.");
+            "Could not find bundled ./data/ next to personal-typos.cs or engine/data/ in parent directories. Pass --data <dir> or --repo <path>.");
     }
 
     private static HashSet<string> DetectEnglishContextCsTailLeaks(
@@ -560,8 +701,9 @@ internal static class PersonalTyposApp
         long autoDroppedTypes = autoDroppedLowFreqTypes + autoDroppedDominatedTypes;
         long autoDroppedTokens = autoDroppedLowFreqTokens + autoDroppedDominatedTokens;
 
+        string modeNote = opts.AutoDiscoveredInputs ? " (auto-discovered next to script)" : "";
         Console.WriteLine("=== personal-typos analyze summary ===");
-        Console.WriteLine($"Input files: {opts.InputFiles.Count}");
+        Console.WriteLine($"Input files: {opts.InputFiles.Count}{modeNote}");
         Console.WriteLine($"JSONL lines read: {loadStats.LinesRead} (skipped empty/invalid: {loadStats.LinesSkipped})");
         Console.WriteLine($"Self-corrections (*word / word*) applied: {loadStats.CorrectionsApplied}");
         Console.WriteLine($"Kept messages: {messages.Count} (chat: {loadStats.ChatMessages}, ai: {loadStats.AiMessages})");
@@ -642,7 +784,7 @@ internal static class PersonalTyposApp
     {
         using var sw = new StreamWriter(path, append: false, Utf8NoBom);
         sw.NewLine = "\n";
-        sw.WriteLine("# Personal vocabulary and typo review table (generated by tools/personal-typos.cs).");
+        sw.WriteLine("# Personal vocabulary and typo review table (generated by personal-typos.cs).");
         sw.WriteLine("# Edit the first column (action) and save before running the 'apply' subcommand:");
         sw.WriteLine("#   KEEP         : enroll this word as legitimate personal vocabulary (pinned in PersonalModel).");
         sw.WriteLine("#   DROP         : discard this typo and insert a segment break so adjacent words form zero false bigrams.");
@@ -976,8 +1118,10 @@ internal static class PersonalTyposApp
 
         WriteApprovedWordsJson(approvedPath, approvedStats.Values, opts.AiWeight);
 
+        string modeNote = opts.AutoDiscoveredInputs ? " (auto-discovered next to script)" : "";
         int enrolledWords = approvedStats.Values.Count(a => a.Count > 0 && HygieneTokenizer.IsValidPersonalWord(a.Word));
         Console.WriteLine("=== personal-typos apply summary ===");
+        Console.WriteLine($"Input files: {opts.InputFiles.Count}{modeNote}");
         Console.WriteLine($"Review decisions loaded: {decisions.Count}");
         Console.WriteLine($"Self-corrections (*word / word*) applied: {loadStats.CorrectionsApplied}");
         Console.WriteLine($"MAP:<target> replacements applied: {mapReplacements}");
@@ -1008,11 +1152,8 @@ internal static class PersonalTyposApp
             if (cols.Length < 2) continue;
             string actionRaw = cols[0].Trim();
             string word = cols[1].Trim().ToLowerInvariant();
-            if (lineNo == 1 || (actionRaw.Equals("action", StringComparison.OrdinalIgnoreCase) && word == "word"))
-            {
-                if (actionRaw.Equals("action", StringComparison.OrdinalIgnoreCase) && word == "word")
-                    continue;
-            }
+            if (actionRaw.Equals("action", StringComparison.OrdinalIgnoreCase) && word == "word")
+                continue;
             if (word.Length == 0) continue;
 
             if (actionRaw.Equals("KEEP", StringComparison.OrdinalIgnoreCase))
@@ -2086,9 +2227,8 @@ internal sealed class PhonekeebLexicon
     public double EnCoreSum { get; private set; }
     public double CsCoreSum { get; private set; }
 
-    public static PhonekeebLexicon Load(string repoRoot)
+    public static PhonekeebLexicon LoadFromDataDir(string dataDir)
     {
-        string dataDir = Path.Combine(repoRoot, "engine", "data");
         var lex = new PhonekeebLexicon();
 
         var enCore = ReadWordPairsJs(Path.Combine(dataDir, "words-en.js"));
