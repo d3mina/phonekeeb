@@ -72,5 +72,6 @@ tools/corpus/
 # Personal typing data must never reach the public repo
 # (word-prediction-research.md, "Personalization plan").
 personal/
+personal-work/
 personal-ngrams.json
 __pycache__/
