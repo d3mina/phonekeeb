@@ -626,8 +626,10 @@ try {
   const copiedTool = path.join(copiedDir, 'personal-typos.cs');
 
   check(
-    'copied standalone folder contains personal-typos.cs and all 6 bundled data/*.js files',
+    'copied standalone folder contains personal-typos.cs, HTML viewers, and all 6 bundled data/*.js files',
     existsSync(copiedTool) &&
+      existsSync(path.join(copiedDir, 'review-table.html')) &&
+      existsSync(path.join(copiedDir, 'review-cards.html')) &&
       existsSync(path.join(copiedDir, 'data', 'words-en.js')) &&
       existsSync(path.join(copiedDir, 'data', 'words-ext-en.js')) &&
       existsSync(path.join(copiedDir, 'data', 'words-cs.js')) &&
@@ -671,7 +673,13 @@ try {
   );
 
   const standaloneReview = path.join(copiedDir, 'personal-work', 'review-words.tsv');
-  check('standalone analyze writes personal-work/review-words.tsv next to script', existsSync(standaloneReview));
+  const standalonePreloadJs = path.join(copiedDir, 'personal-work', 'review-words.data.js');
+  check(
+    'standalone analyze writes personal-work/review-words.tsv and file:// preload review-words.data.js',
+    existsSync(standaloneReview) &&
+      existsSync(standalonePreloadJs) &&
+      readFileSync(standalonePreloadJs, 'utf8').startsWith('window.__REVIEW_TSV__ = "'),
+  );
 
   const standaloneApply = spawnSync(
     dotnetBin,

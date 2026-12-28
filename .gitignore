@@ -77,5 +77,6 @@ personal-ngrams.json
 tools/personal-typos/*.jsonl
 tools/personal-typos/personal-work/
 tools/personal-typos/review-words.tsv
+tools/personal-typos/review-words.data.js
 tools/personal-typos/approved-words.json
 __pycache__/

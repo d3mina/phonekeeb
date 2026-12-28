@@ -691,6 +691,10 @@ internal static class PersonalTyposApp
             Directory.CreateDirectory(reviewDir);
 
         WriteReviewTsv(reviewPath, keepRows, dropRows);
+        string preloadJsPath = Path.Combine(
+            Path.GetDirectoryName(Path.GetFullPath(reviewPath)) ?? Directory.GetCurrentDirectory(),
+            "review-words.data.js");
+        WriteReviewPreloadJs(preloadJsPath, reviewPath);
 
         // Print strictly aggregate numeric statistics to stdout (never user text,
         // sample snippets, or OOV words).
@@ -722,6 +726,7 @@ internal static class PersonalTyposApp
         Console.WriteLine($"Auto-dropped rare/dominated OOV words: {autoDroppedTypes} types / {autoDroppedTokens} tokens (below min-count/days: {autoDroppedLowFreqTypes}, >= {opts.AutoDropRatio.ToString("0.#", CultureInfo.InvariantCulture)}x dominated slips: {autoDroppedDominatedTypes})");
         Console.WriteLine($"Review candidates written: {keepRows.Count + dropRows.Count} rows (KEEP: {keepRows.Count}, DROP: {dropRows.Count})");
         Console.WriteLine($"Review file: {reviewPath}");
+        Console.WriteLine($"HTML viewer preload: {preloadJsPath}");
 
         return 0;
     }
@@ -833,6 +838,24 @@ internal static class PersonalTyposApp
         sw.Write(hint);
         sw.Write('\t');
         sw.WriteLine(safeSample);
+    }
+
+    // Emit a plain classic-script JS wrapper next to review-words.tsv so
+    // review-table.html and review-cards.html can preload the table directly over
+    // file:// URLs without hitting browser fetch() CORS restrictions.
+    private static void WriteReviewPreloadJs(string jsPath, string tsvPath)
+    {
+        string rawTsv = File.ReadAllText(tsvPath, Encoding.UTF8);
+        using var fs = new FileStream(jsPath, FileMode.Create, FileAccess.Write, FileShare.None);
+        fs.Write("window.__REVIEW_TSV__ = "u8);
+        using (var writer = new Utf8JsonWriter(fs, new JsonWriterOptions
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }))
+        {
+            writer.WriteStringValue(rawTsv);
+        }
+        fs.Write(";\n"u8);
     }
 
     private static bool IsUnaccentedCzechMessage(
