@@ -7,6 +7,7 @@ import {
   parseTextContext, applyAcceptedSuggestion,
   addWordsChunked, attachNeuralModels, loadMiniLM,
 } from './engine/index.js';
+import { getPersonalLmRecord, readPersonalLmStamp } from './personal-lm-store.js';
 import { WORDS as WORDS_EN } from './engine/data/words-en.js';
 import { WORDS as WORDS_CS } from './engine/data/words-cs.js';
 import { BIGRAMS as BIGRAMS_EN } from './engine/data/bigrams-en.js';
@@ -100,6 +101,9 @@ window.addEventListener('pageshow', (e) => {
   personal = loadPersonal();
   predictor.setPersonal(personal);
   learnTracker.setModel(personal);
+  if (neuralEnabled && readPersonalLmStamp() !== loadedLmStamp) {
+    loadNeuralModels({ force: true });
+  }
   renderSuggestions();
 });
 
@@ -997,25 +1001,50 @@ const NEURAL_KEY = 'phonekeeb.neuralLm';
 let neuralEnabled = true;
 try { neuralEnabled = localStorage.getItem(NEURAL_KEY) !== '0'; } catch {}
 let lmGen = 0;
+let loadedLmStamp = '';
 
-async function loadNeuralModels() {
-  if (!neuralEnabled || document.body.dataset.neuralLm === '1') return;
+async function loadOneNeuralModel(lang) {
+  const saved = await getPersonalLmRecord(lang);
+  if (saved?.bytes) {
+    try {
+      const lm = await loadMiniLM(saved.bytes, { lang });
+      return { lm, personal: true };
+    } catch {
+      // Unreadable IndexedDB blob: fall back cleanly to the shipped stock binary.
+    }
+  }
+  const lm = await loadMiniLM(`./engine/data/lm-${lang}.bin?v=${BUILD}`, { lang });
+  return { lm, personal: false };
+}
+
+async function loadNeuralModels({ force = false } = {}) {
+  if (!neuralEnabled || (!force && document.body.dataset.neuralLm === '1')) return;
   const myGen = ++lmGen;
+  const stampAtStart = readPersonalLmStamp();
   lmError = '';
   try {
-    const [enLm, csLm] = await Promise.all([
-      loadMiniLM(`./engine/data/lm-en.bin?v=${BUILD}`, { lang: 'en' }),
-      loadMiniLM(`./engine/data/lm-cs.bin?v=${BUILD}`, { lang: 'cs' }),
+    const [enRes, csRes] = await Promise.all([
+      loadOneNeuralModel('en'),
+      loadOneNeuralModel('cs'),
     ]);
     const attached = await attachNeuralModels(
       predictor,
-      [['en', enLm], ['cs', csLm]],
+      [['en', enRes.lm], ['cs', csRes.lm]],
       { after: extReady, isCancelled: () => !neuralEnabled || myGen !== lmGen },
     );
     if (!attached) return;
+    loadedLmStamp = stampAtStart;
+    document.body.dataset.neuralLmSource = enRes.personal && csRes.personal
+      ? 'personal'
+      : enRes.personal
+        ? 'personal-en'
+        : csRes.personal
+          ? 'personal-cs'
+          : 'stock';
   } catch (e) {
     if (!neuralEnabled || myGen !== lmGen) return;
     predictor.clearNeuralModels();
+    delete document.body.dataset.neuralLmSource;
     document.body.dataset.neuralLm = 'failed';
     lmError = e?.message ? String(e.message).slice(0, 40) : 'failed';
     renderHud();
@@ -1038,6 +1067,7 @@ if (neuralLmEl) {
       predictor.clearNeuralModels();
       lmError = '';
       delete document.body.dataset.neuralLm;
+      delete document.body.dataset.neuralLmSource;
       renderHud();
       renderSuggestions();
     }

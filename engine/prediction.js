@@ -570,25 +570,29 @@ export class PersonalModel {
   // match-key folded; the levels index by their fold. A level that is
   // simply absent is not a miss, so with no prev2 the chain starts at
   // the bigram and scores exactly as it did before trigrams existed.
-  prob(word, ctx = {}) {
-    if (!this.total) return 0;
+  probWithContext(word, ctx = {}) {
+    if (!this.total) return { prob: 0, hasContext: false };
     const { prevKey = '', prev2Key = '', atStart = false } = ctx;
     let mult = 1;
     if (prevKey && prev2Key) {
       const c = this.ctxByKey.get(`${prev2Key} ${prevKey}`);
       if (c !== undefined) {
         const n = this.tri.get(c)?.get(word);
-        if (n) return n / this.triTotals.get(c);
+        if (n) return { prob: n / this.triTotals.get(c), hasContext: true };
         mult = BACKOFF; // a known personal context that lacks the word
       }
     }
     const head = atStart ? SENT_START : (prevKey ? this.headByKey.get(prevKey) : undefined);
     if (head !== undefined) {
       const c = this.bi.get(head)?.get(word);
-      if (c) return mult * (c / this.biTotals.get(head));
+      if (c) return { prob: mult * (c / this.biTotals.get(head)), hasContext: true };
     }
     const u = this.uni.get(word);
-    return u ? mult * BACKOFF * (u / this.total) : 0;
+    return { prob: u ? mult * BACKOFF * (u / this.total) : 0, hasContext: false };
+  }
+
+  prob(word, ctx = {}) {
+    return this.probWithContext(word, ctx).prob;
   }
 
   // --- Editing. Every method below exists for dictionary.html. ---
@@ -960,6 +964,7 @@ export class Predictor {
     this.neuralAlpha = options.neuralAlpha ?? NEURAL_ALPHA;
     this.neuralUnkScale = options.neuralUnkScale ?? NEURAL_UNK_SCALE;
     this.neuralMode = options.neuralMode ?? 'linear';
+    this.personalWeight = options.personalWeight ?? PERSONAL_WEIGHT;
     this.langs = [];
     this.accentedCs = new Map(); // folded key -> max P among accented Czech words
     const coreByWord = new Map(); // one entry per core display word across languages
@@ -1453,8 +1458,9 @@ export class Predictor {
   // Attach the user's PersonalModel. Its probabilities blend into
   // every candidate's score, and its repeated out-of-vocabulary words
   // become candidates of their own.
-  setPersonal(model) {
+  setPersonal(model, options = {}) {
     this.personal = model;
+    if (options.weight !== undefined) this.personalWeight = options.weight;
     if (model) model.setStrippedTwinGuard((w, ctx) => this.isStrippedCsTwin(w, ctx));
     this.personalVersion = -1;
   }
@@ -1675,7 +1681,36 @@ export class Predictor {
     const triKnown = succ2.some(Boolean);
     this.syncPersonalEntries();
     const pers = this.personal?.total ? this.personal : null;
+    const pWeight = this.personalWeight;
     const personalCtx = { prevKey, prev2Key, atStart: start };
+    let maxLangPrior = 0;
+    for (let j = 0; j < this.langs.length; j++) {
+      const lp = prior[this.langs[j].id] ?? 0;
+      if (lp > maxLangPrior) maxLangPrior = lp;
+    }
+    // Prevent context-free personal unigram giants ("the", "i", "jsem", "že")
+    // from intruding on 0-to-1-letter strips when the sticky HMM has settled
+    // into the other language (>= 0.70), while preserving personal bigram,
+    // trigram, SENT_START, custom ASCII OOV, and 2+-letter code-switch scores.
+    const guardPersUnigram = Boolean(pers) && this.langs.length > 1 && p.length <= 1 && maxLangPrior >= 0.70;
+    const evalPersonalProb = (casedWord, entryProbs = null) => {
+      const lowWord = casedWord.toLowerCase();
+      const d1 = pers.probWithContext(casedWord, personalCtx);
+      const d2 = lowWord !== casedWord ? pers.probWithContext(lowWord, personalCtx) : { prob: 0, hasContext: false };
+      const rawPersP = d1.prob + d2.prob;
+      if (rawPersP <= 0 || !guardPersUnigram || d1.hasContext || d2.hasContext) return rawPersP;
+      if (CS_DIAC_RE.test(lowWord)) return rawPersP * (prior.cs ?? 1);
+      if (EN_APOST_RE.test(lowWord)) return rawPersP * (prior.en ?? 1);
+      let uSum = 0;
+      let uWeighted = 0;
+      for (let j = 0; j < this.langs.length; j++) {
+        const lang = this.langs[j];
+        const u = entryProbs ? (entryProbs[lang.id] ?? 0) : this.wordProbInLang(lang, lowWord);
+        uSum += u;
+        uWeighted += (prior[lang.id] ?? 0) * u;
+      }
+      return uSum > 0 ? rawPersP * (uWeighted / uSum) : rawPersP;
+    };
     const blocked = this.personal?.blocked.size ? this.personal.blocked : null;
     const isFreshEmpty = !p && !prev && !recent.length
       && (!context.textBefore || !/[\p{L}\d]/u.test(context.textBefore))
@@ -1787,10 +1822,8 @@ export class Predictor {
           }
         }
         if (pers) {
-          const lowWord = casedWord.toLowerCase();
-          const persP = pers.prob(casedWord, personalCtx)
-            + (lowWord !== casedWord ? pers.prob(lowWord, personalCtx) : 0);
-          base = (1 - PERSONAL_WEIGHT) * base + PERSONAL_WEIGHT * persP;
+          const persP = evalPersonalProb(casedWord, e.p);
+          base = (1 - pWeight) * base + pWeight * persP;
         }
         const score = mult * base;
         if (score > 0) {
@@ -1882,11 +1915,9 @@ export class Predictor {
             }
           }
           if (pers) {
-            const lowWord = casedWord.toLowerCase();
-            const persP = pers.prob(casedWord, personalCtx)
-              + (lowWord !== casedWord ? pers.prob(lowWord, personalCtx) : 0);
-            base = (1 - PERSONAL_WEIGHT) * base + PERSONAL_WEIGHT * persP;
-            backedOffExt = (1 - PERSONAL_WEIGHT) * backedOffExt;
+            const persP = evalPersonalProb(casedWord, null);
+            base = (1 - pWeight) * base + pWeight * persP;
+            backedOffExt = (1 - pWeight) * backedOffExt;
           }
           const score = mult * base;
           if (score > 0) {
@@ -1917,7 +1948,7 @@ export class Predictor {
         const tri = succ2[j];
         const biMult = bi ? bi.gamma : (biKnown ? CTX_MISS : 1);
         const triMult = tri ? tri.gamma : (triKnown ? CTX_MISS : 1);
-        const lpPers = prior[lang.id] * (pers ? (1 - PERSONAL_WEIGHT) : 1);
+        const lpPers = prior[lang.id] * (pers ? (1 - pWeight) : 1);
         const outerWeight = lpPers * triMult;
         const langWeight = outerWeight * biMult;
         const nProbs = neuralProbs[j];
@@ -2101,7 +2132,7 @@ export class Predictor {
               base += prior[lid] * pNgram;
             }
           }
-          if (pers) base *= (1 - PERSONAL_WEIGHT);
+          if (pers) base *= (1 - pWeight);
           const score = mult * base;
           if (score > 0) {
             totalScore += score;
@@ -2126,7 +2157,7 @@ export class Predictor {
         const tri = succ2[j];
         const biMult = bi ? bi.gamma : (biKnown ? CTX_MISS : 1);
         const triMult = tri ? tri.gamma : (triKnown ? CTX_MISS : 1);
-        const lpPers = prior[lang.id] * (pers ? (1 - PERSONAL_WEIGHT) : 1);
+        const lpPers = prior[lang.id] * (pers ? (1 - pWeight) : 1);
         const outerWeight = lpPers * triMult;
         const nProbs = neuralProbs[j];
         const hasSkippedNeural = !nProbs && hasNeural && Boolean(lang.neural);

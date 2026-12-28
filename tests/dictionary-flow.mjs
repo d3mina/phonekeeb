@@ -11,6 +11,9 @@
 
 import path from 'node:path';
 import os from 'node:os';
+import { readFileSync } from 'node:fs';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
 const pwDir = process.env.PW_DIR ?? path.join(os.homedir(), 'pw');
@@ -258,6 +261,141 @@ check('merge sums counts and preserves existing pinned words',
     && mergedStore.uni['dalším'] === 2
     && mergedStore.pinned.includes('iPhone'),
   JSON.stringify(mergedStore));
+
+// --- 9. IndexedDB personal StripedLM .bin import, validation, load & reset ---
+
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const enShippedGz = readFileSync(path.join(rootDir, 'engine', 'data', 'lm-en.bin'));
+const csShippedGz = readFileSync(path.join(rootDir, 'engine', 'data', 'lm-cs.bin'));
+const { WORDS: WORDS_EN } = await import('../engine/data/words-en.js');
+const { WORDS_EXT: WORDS_EXT_EN } = await import('../engine/data/words-ext-en.js');
+
+function f32ToF16Bits(val) {
+  const buf = new ArrayBuffer(4);
+  const f32 = new Float32Array(buf);
+  const u32 = new Uint32Array(buf);
+  f32[0] = val;
+  const x = u32[0];
+  const sign = (x >>> 16) & 0x8000;
+  let exp = ((x >>> 23) & 0xff) - 127 + 15;
+  const mant = (x >>> 13) & 0x03ff;
+  if (exp <= 0) return sign;
+  if (exp >= 31) return sign | 0x7c00;
+  return sign | (exp << 10) | mant;
+}
+
+// Build a synthetic personalized lm-en.personal.bin by boosting core word
+// "umbrella" (+14.0 headBias) inside a real MLM1 binary with intact vocabFnv.
+function makeBoostedEnPersonalBin(targetWord, boostBias = 14.0) {
+  const raw = Buffer.from(gunzipSync(enShippedGz));
+  const seen = new Set();
+  const vocab = [];
+  for (const list of [WORDS_EN, WORDS_EXT_EN]) {
+    for (let i = 0; i < list.length && vocab.length < 20479; i++) {
+      const w = list[i][0].toLowerCase();
+      if (!seen.has(w)) { seen.add(w); vocab.push(w); }
+    }
+  }
+  const rank = vocab.indexOf(targetWord);
+  if (rank < 0) throw new Error(`Target word "${targetWord}" not found in EN neural vocab`);
+  const id = rank + 1; // id 0 is <unk>, 1..nWords are rank+1
+  const biasOffset = 64 + id * 2;
+  raw.writeUInt16LE(f32ToF16Bits(boostBias), biasOffset);
+  return gzipSync(raw);
+}
+
+check('initial neural LM status on dictionary.html is stock',
+  (await page.locator('#lmStatus').textContent()) === 'EN stock · CS stock'
+    && !(await page.locator('#stats').textContent()).includes('lm:personal'),
+  await page.locator('#lmStatus').textContent());
+
+// 9a. Invalid magic bytes rejected cleanly.
+await page.locator('#importLmEn').setInputFiles({
+  name: 'corrupt.bin',
+  mimeType: 'application/octet-stream',
+  buffer: Buffer.from('NOT_AN_MLM1_MODEL_HEADER_1234567890'),
+});
+await page.waitForTimeout(150);
+check('corrupt .bin is rejected with Invalid EN neural LM toast',
+  (await page.locator('#toastMsg').textContent()).startsWith('Invalid EN neural LM:')
+    && (await page.locator('#lmStatus').textContent()) === 'EN stock · CS stock',
+  await page.locator('#toastMsg').textContent());
+
+// 9b. Wrong-language MLM1 binary (CS uploaded to EN slot) fails vocabChecksum verification.
+await page.locator('#importLmEn').setInputFiles({
+  name: 'lm-cs.bin',
+  mimeType: 'application/octet-stream',
+  buffer: csShippedGz,
+});
+await page.waitForTimeout(300);
+check('mismatched vocabulary checksum (CS .bin in EN slot) is rejected before saving',
+  (await page.locator('#toastMsg').textContent()).includes('Vocabulary checksum mismatch for EN')
+    && (await page.locator('#lmStatus').textContent()) === 'EN stock · CS stock',
+  await page.locator('#toastMsg').textContent());
+
+// 9c. Valid lm-en.personal.bin and lm-cs.personal.bin save to IndexedDB and show lm:personal.
+const boostedEnGz = makeBoostedEnPersonalBin('umbrella', 14.0);
+await page.locator('#importLmEn').setInputFiles({
+  name: 'lm-en.personal.bin',
+  mimeType: 'application/octet-stream',
+  buffer: boostedEnGz,
+});
+await page.waitForFunction(() => document.querySelector('#lmStatus')?.textContent.includes('EN personal'));
+check('single-language EN import updates stats to lm:personal(en)',
+  (await page.locator('#stats').textContent()).includes('lm:personal(en)'),
+  await page.locator('#stats').textContent());
+
+await page.locator('#importLmCs').setInputFiles({
+  name: 'lm-cs.personal.bin',
+  mimeType: 'application/octet-stream',
+  buffer: csShippedGz,
+});
+await page.waitForFunction(() => document.querySelector('#lmStatus')?.textContent.includes('CS personal'));
+check('importing both EN and CS .bin shows lm:personal in stats and MiB sizes in panel',
+  (await page.locator('#stats').textContent()).includes('lm:personal')
+    && !(await page.locator('#stats').textContent()).includes('lm:personal(')
+    && (await page.locator('#lmStatus').textContent()).includes('EN personal')
+    && (await page.locator('#lmStatus').textContent()).includes('CS personal'),
+  `${await page.locator('#stats').textContent()} | ${await page.locator('#lmStatus').textContent()}`);
+
+// 9d. index.html loads saved personal .bin blobs from IndexedDB and surfaces boosted "umbrella".
+await page.goto(URL + '/index.html');
+await page.waitForFunction(() => document.body.dataset.neuralLm === '1' && document.body.dataset.extWords === '1');
+const personalKbState = await page.evaluate(() => ({
+  source: document.body.dataset.neuralLmSource,
+  chipsBefore: [...document.querySelectorAll('#suggestions button')].map((b) => b.textContent),
+}));
+check('index.html attaches IndexedDB personal .bin models (neuralLmSource=personal)',
+  personalKbState.source === 'personal',
+  JSON.stringify(personalKbState));
+
+// Tap rank-1 chip to enter a non-empty English context so MiniLM runs active forward pass.
+await page.click('#suggestions button >> nth=0');
+const chipsWithPersonalLm = await page.evaluate(() =>
+  [...document.querySelectorAll('#suggestions button')].map((b) => b.textContent));
+check('personal EN .bin headBias boost changes live keyboard suggestions ("umbrella" surfaces)',
+  chipsWithPersonalLm.includes('umbrella'),
+  JSON.stringify(chipsWithPersonalLm));
+
+// 9e. Reset neural .bin on dictionary.html clears IndexedDB and restores stock models on index.html.
+await page.goto(URL + '/dictionary.html');
+await page.click('#dataToggle');
+await page.click('#resetLm');
+await page.waitForFunction(() => document.querySelector('#lmStatus')?.textContent === 'EN stock · CS stock');
+check('Reset neural .bin clears lm:personal status on dictionary.html',
+  !(await page.locator('#stats').textContent()).includes('lm:personal'),
+  await page.locator('#stats').textContent());
+
+await page.goto(URL + '/index.html');
+await page.waitForFunction(() => document.body.dataset.neuralLm === '1' && document.body.dataset.extWords === '1');
+await page.click('#suggestions button >> nth=0');
+const stockKbState = await page.evaluate(() => ({
+  source: document.body.dataset.neuralLmSource,
+  chips: [...document.querySelectorAll('#suggestions button')].map((b) => b.textContent),
+}));
+check('after reset, index.html falls back to stock lm-{en,cs}.bin without boosted personal word',
+  stockKbState.source === 'stock' && !stockKbState.chips.includes('umbrella'),
+  JSON.stringify(stockKbState));
 
 check('no page errors anywhere', errors.length === 0, errors.join('; '));
 

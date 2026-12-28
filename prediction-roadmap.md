@@ -64,7 +64,7 @@ and the remaining gaps inside each layer are the map.
 | 1. Input model | Each input event becomes a distribution over intended letters | Pluggable `typoScorer` hook shipped; default channel is a generic 1-edit + swap string model (gesture/QWERTY spatial channel open) |
 | 2. Candidate generation | Prefix trie plus edits, plus word-boundary nodes | Prefix scan + 1 edit + SymSpell 60k ext typo index + 2-word missing-space split repair (continuous multi-word stream open) |
 | 3. Context LM | n-gram over committed words | Dual exact+folded heads, wide pruned bigrams (`15k/25k` heads, `30k/50k` targets, cap 48), unseen-mass gamma + `q_min` upper bounds |
-| 4. Personal layer | Counts from the user's own typing, with decay | Learning, decay, editing and a typo queue all shipped. Seeding and tuning open |
+| 4. Personal layer | Counts from the user's own typing, with decay | **Shipped**: live settled learning, decay, editing, typo queue, `.NET 11` export/hygiene pipeline (`personal-sources-exports/`, `personal-typos/`), offline `PersonalModel` v2 + `StripedLM` builder (`personal-build/`), and local `IndexedDB` `.bin` import |
 | 5. Neural LM mix | Compact word-level neural LM interpolated with n-grams | **Shipped (`mini-lm.js`)**: per-language 6-layer `StripedLM` (`3.48 MiB` EN, `4.98 MiB` CS INT8) mixed as `0.55 * P_neural + 0.45 * P_ngram` with calibrated `<unk>` tail backoff |
 
 ## What we explored, and what each returned
@@ -123,19 +123,22 @@ English chip intrusion in settled Czech fell from `2.05%` to `0.70%`
 empty-start language memory regressed code-switched starts (`-0.22pp`)
 and was reverted.
 
-**3. Go deeper on personalization.** This is where SwiftKey's reputation
-comes from, and where the user's own typing history becomes a moat. Game
-case 12 is the argument in one line: a greeting is followed by a name,
-and no corpus holds either the greeting form or the nickname. The
-store itself is now well built, so two pieces remain. Export and scrub
-self-authored chat logs via `tools/personal-sources-exports/`, clean
-typos and restore Czech diacritics via the self-contained
-`tools/personal-typos/` bundle (`personal-typos.cs`, `review-table.html`,
-and `review-cards.html`, shipped 2026-12-28 for Phase 1.5), seed the
-model (`tools/build-personal.py`, still unwritten), then tune the blend weight, which has never been tuned
-against held-out data. The public Enron personalization set unblocks the
-tuning today. Published target: about 10% keystroke savings and 36%
-fewer word errors over a static model.
+**3. Go deeper on personalization. Phase 1, 1.5, and 2 shipped 2026-12-28.**
+This is where SwiftKey's reputation comes from, and where the user's own
+typing history becomes a moat. Game case 12 is the argument in one line:
+a greeting is followed by a name, and no corpus holds either the
+greeting form or the nickname. Self-authored chat logs export and scrub
+via `tools/personal-sources-exports/`, typos and stripped Czech
+diacritics clean through `tools/personal-typos/` (`personal-typos.cs`,
+`review-table.html`, and `review-cards.html`), and
+`tools/personal-build/personal-build.cs` seeds a recency-weighted,
+EN/CS-balanced `personal-model.json` (`<= 35000` tokens, `< 50000` decay
+limit), fine-tunes L2-anchored `lm-{en,cs}.personal.bin` `StripedLM`
+binaries with zero extra runtime bytes, sweeps `PERSONAL_WEIGHT` on a
+chronological validation slice, and prints a numeric-only 4-row
+held-out ablation report. `dictionary.html` and `personal-lm-store.js`
+let the user import or reset private `.bin` weights locally in
+`IndexedDB` without touching `engine/` purity.
 
 One thing the store now provides for free: the commit history and the
 typo queue are the corrections log that direction 4 needs for per-user
