@@ -598,6 +598,54 @@ show.
 - The page follows the device light or dark setting only, like the
   cards and practice pages.
 
+## Desktop QWERTY playground (qwerty.html)
+
+A standalone page (`qwerty.html` and `qwerty.js`) that tests `engine/`
+with a physical QWERTY keyboard (or mobile keyboard) and no 8pen wheel
+UI. Linked from the settings menu in `index.html` as "QWERTY
+playground" and precached in `sw.js`.
+
+- Responsive fixed-viewport (`100dvh`) layout for both desktop and phone
+  screens: a slim top bar with inline status indicators (`Personal`,
+  `LM`, and vocabulary tier) backed by readable hover/tap info popovers
+  (shared with the footer `EN/CS` and latency readouts), links to
+  `index.html` and
+  `dictionary.html`, a collapsible settings drawer
+  (`phonekeeb.qwerty.controlsOpen`, closed by default) holding a
+  segmented chip-count control (`6`, `9`, `10`, or `12`, default `9`,
+  persisted under `phonekeeb.qwerty.limit`) and pill toggles (`Scores`,
+  `Neural LM`, `Trigrams`, `Learn`), and a unified floating bottom
+  composer card holding a locked-height balanced suggestion grid
+  (`6x1`, `5x2`, or `6x2` on desktop; `3x2`, `3x3`, or `4x3` on phone)
+  directly above a compact borderless `<textarea>` and a non-selectable
+  footer (`EN/CS` posterior, latency, `Copy`, `Clear`). Browser grammar
+  extensions stay enabled on the editor.
+- Connects directly to `./engine/index.js` (`Predictor`, `PersonalModel`,
+  `LearnTracker`, `parseTextContext`, `applyAcceptedSuggestion`,
+  `addWordsChunked`, `attachNeuralModels`, `loadMiniLM`) and
+  `./engine/data/*`.
+- Loads `PersonalModel` from `phonekeeb.personal` (`localStorage`) and
+  personal neural `lm-{en,cs}.personal.bin` overrides from `IndexedDB`
+  (`personal-lm-store.js`), using the same storage keys and per-language
+  stock fallback as `main.js`. Reloads both stores automatically on
+  back/forward-cache restores (`pageshow`) and cross-tab `storage`
+  updates from `dictionary.html`.
+- Configurable suggestion count (`6`, `9`, `10`, or `12`, default `9`,
+  persisted under `phonekeeb.qwerty.limit`) rendered from
+  `predictWithScores()` with an optional `Scores` toggle
+  (`phonekeeb.qwerty.scores`, default on).
+- Physical keyboard acceptance: `Tab` accepts chip 1 when no text range
+  is selected (`Shift+Tab` leaves the field normally), `Alt+1` to
+  `Alt+9` and `Alt+0` accept chips 1 to 10 (matching `e.code`
+  `Digit1..Digit9` and `Digit0` first so Czech keyboard layouts work
+  while ignoring `AltGraph`), and clicking or tapping any chip inserts
+  it without moving focus out of the editor.
+- Diffs `<textarea>` edits into `LearnTracker` (pausing during active
+  IME or dead-key composition) so backspaced slips drop before settling,
+  and flushes on `Clear`, `pagehide`, and `visibilitychange`.
+- Shares `phonekeeb.learn`, `phonekeeb.trigrams`, and `phonekeeb.neuralLm`
+  toggles with `index.html`.
+
 ## Layouts
 
 Layouts are data. The registry in `layouts.js` is the only file to
@@ -1015,6 +1063,12 @@ equivalent is UserDefaults. Key, values, default:
   trigram tables).
 - `phonekeeb.neuralLm`: `1`/`0`, default on (download and use the
   quantized neural language models).
+- `phonekeeb.qwerty.scores`: `1`/`0`, default on (show confidence
+  percentages on suggestion chips in `qwerty.html`).
+- `phonekeeb.qwerty.limit`: `6`/`9`/`10`/`12`, default `9` (number of
+  suggestion chips rendered in `qwerty.html`).
+- `phonekeeb.qwerty.controlsOpen`: `1`/`0`, default off (whether the
+  settings drawer in `qwerty.html` is expanded).
 - `phonekeeb.emojiRecent`: the recently used emoji as a JSON array of
   strings, newest first, at most 16, absent until the first pick.
   Anything else in the slot is dropped rather than trusted: the list

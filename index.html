@@ -11,7 +11,7 @@
      sw.js caches one pinned build for offline use; freshness still
      comes from the ?v= pinning below (the worker fetches navigations
      network-first and never mixes two builds). -->
-<link rel="manifest" href="manifest.webmanifest?v=50" />
+<link rel="manifest" href="manifest.webmanifest?v=51" />
 <!-- JS keeps this meta in sync with the active theme's --bg. -->
 <meta name="theme-color" content="#fafafa" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -22,10 +22,10 @@
      have no hard refresh, so one page load could mix modules from two
      different pushes; a mixed set draws letters in wrong places. The
      ?v= query and the import map below pin every asset to one build.
-     Bump every ?v= across all five HTML pages (index.html, cards.html,
-     game.html, dictionary.html, bench.html) and the BUILD constant in
-     sw.js together on each push (grep "?v="). -->
-<link rel="stylesheet" href="style.css?v=50" />
+     Bump every ?v= across all six HTML pages (index.html, cards.html,
+     game.html, dictionary.html, bench.html, qwerty.html) and the BUILD
+     constant in sw.js together on each push (grep "?v="). -->
+<link rel="stylesheet" href="style.css?v=51" />
 </head>
 <body>
 <header>
@@ -99,6 +99,7 @@
     </label>
     <button id="forgetTyping" type="button">Forget learned words</button>
     <a href="dictionary.html">Learned words</a>
+    <a href="qwerty.html">QWERTY playground</a>
     <!-- Nukes every cache (service worker + HTTP) and reloads. The
          escape hatch for a phone stuck on an old bN. -->
     <button id="forceReload" type="button">Force update</button>
@@ -166,29 +167,29 @@
 <script type="importmap">
 {
   "imports": {
-    "./gesture-decoder.js": "./gesture-decoder.js?v=50",
-    "./layout.js": "./layout.js?v=50",
-    "./layouts.js": "./layouts.js?v=50",
-    "./themes.js": "./themes.js?v=50",
-    "./personal-lm-store.js": "./personal-lm-store.js?v=50",
-    "./engine/index.js": "./engine/index.js?v=50",
-    "./engine/prediction.js": "./engine/prediction.js?v=50",
-    "./engine/mini-lm.js": "./engine/mini-lm.js?v=50",
-    "./engine/session.js": "./engine/session.js?v=50",
-    "./engine/data/words-en.js": "./engine/data/words-en.js?v=50",
-    "./engine/data/words-cs.js": "./engine/data/words-cs.js?v=50",
-    "./engine/data/bigrams-en.js": "./engine/data/bigrams-en.js?v=50",
-    "./engine/data/bigrams-cs.js": "./engine/data/bigrams-cs.js?v=50",
-    "./engine/data/trigrams-en.js": "./engine/data/trigrams-en.js?v=50",
-    "./engine/data/trigrams-cs.js": "./engine/data/trigrams-cs.js?v=50",
-    "./engine/data/words-ext-en.js": "./engine/data/words-ext-en.js?v=50",
-    "./engine/data/words-ext-cs.js": "./engine/data/words-ext-cs.js?v=50",
-    "./emoji-picker.js": "./emoji-picker.js?v=50",
-    "./emoji-data.js": "./emoji-data.js?v=50",
-    "./symbols-pad.js": "./symbols-pad.js?v=50"
+    "./gesture-decoder.js": "./gesture-decoder.js?v=51",
+    "./layout.js": "./layout.js?v=51",
+    "./layouts.js": "./layouts.js?v=51",
+    "./themes.js": "./themes.js?v=51",
+    "./personal-lm-store.js": "./personal-lm-store.js?v=51",
+    "./engine/index.js": "./engine/index.js?v=51",
+    "./engine/prediction.js": "./engine/prediction.js?v=51",
+    "./engine/mini-lm.js": "./engine/mini-lm.js?v=51",
+    "./engine/session.js": "./engine/session.js?v=51",
+    "./engine/data/words-en.js": "./engine/data/words-en.js?v=51",
+    "./engine/data/words-cs.js": "./engine/data/words-cs.js?v=51",
+    "./engine/data/bigrams-en.js": "./engine/data/bigrams-en.js?v=51",
+    "./engine/data/bigrams-cs.js": "./engine/data/bigrams-cs.js?v=51",
+    "./engine/data/trigrams-en.js": "./engine/data/trigrams-en.js?v=51",
+    "./engine/data/trigrams-cs.js": "./engine/data/trigrams-cs.js?v=51",
+    "./engine/data/words-ext-en.js": "./engine/data/words-ext-en.js?v=51",
+    "./engine/data/words-ext-cs.js": "./engine/data/words-ext-cs.js?v=51",
+    "./emoji-picker.js": "./emoji-picker.js?v=51",
+    "./emoji-data.js": "./emoji-data.js?v=51",
+    "./symbols-pad.js": "./symbols-pad.js?v=51"
   }
 }
 </script>
-<script type="module" src="main.js?v=50"></script>
+<script type="module" src="main.js?v=51"></script>
 </body>
 </html>
