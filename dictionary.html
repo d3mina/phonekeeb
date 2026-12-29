@@ -195,23 +195,23 @@ button { font: inherit; color: inherit; background: none; border: none; padding:
 
 <div id="toast" hidden><span id="toastMsg"></span><button id="toastUndo" type="button">Undo</button></div>
 
-<!-- Same cache pinning across all five HTML pages and sw.js: bump every
+<!-- Same cache pinning across all six HTML pages and sw.js: bump every
      ?v= number together with BUILD in sw.js (grep "?v="). -->
 <script type="importmap">
 {
   "imports": {
-    "./personal-lm-store.js": "./personal-lm-store.js?v=50",
-    "./engine/index.js": "./engine/index.js?v=50",
-    "./engine/prediction.js": "./engine/prediction.js?v=50",
-    "./engine/mini-lm.js": "./engine/mini-lm.js?v=50",
-    "./engine/session.js": "./engine/session.js?v=50",
-    "./engine/data/words-en.js": "./engine/data/words-en.js?v=50",
-    "./engine/data/words-cs.js": "./engine/data/words-cs.js?v=50",
-    "./engine/data/words-ext-en.js": "./engine/data/words-ext-en.js?v=50",
-    "./engine/data/words-ext-cs.js": "./engine/data/words-ext-cs.js?v=50"
+    "./personal-lm-store.js": "./personal-lm-store.js?v=51",
+    "./engine/index.js": "./engine/index.js?v=51",
+    "./engine/prediction.js": "./engine/prediction.js?v=51",
+    "./engine/mini-lm.js": "./engine/mini-lm.js?v=51",
+    "./engine/session.js": "./engine/session.js?v=51",
+    "./engine/data/words-en.js": "./engine/data/words-en.js?v=51",
+    "./engine/data/words-cs.js": "./engine/data/words-cs.js?v=51",
+    "./engine/data/words-ext-en.js": "./engine/data/words-ext-en.js?v=51",
+    "./engine/data/words-ext-cs.js": "./engine/data/words-ext-cs.js?v=51"
   }
 }
 </script>
-<script type="module" src="dictionary.js?v=50"></script>
+<script type="module" src="dictionary.js?v=51"></script>
 </body>
 </html>

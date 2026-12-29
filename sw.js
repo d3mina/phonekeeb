@@ -1,8 +1,9 @@
 // Service worker: offline cache for exactly one pinned build.
 //
-// The ?v= pinning across all five HTML pages (index.html, cards.html,
-// game.html, dictionary.html, bench.html) stays the freshness
-// mechanism; this worker is designed around it instead of against it:
+// The ?v= pinning across all six HTML pages (index.html, cards.html,
+// game.html, dictionary.html, bench.html, qwerty.html) stays the
+// freshness mechanism; this worker is designed around it instead of
+// against it:
 // - BUILD below must equal the ?v= number. Bump them together.
 // - The cache holds one build's pinned URLs. Activating a new worker
 //   deletes every older cache, so two builds never mix.
@@ -10,7 +11,7 @@
 //   revalidates GitHub Pages' 10-minute HTTP cache. An online launch
 //   therefore gets the newest index (and with it the newest ?v= set)
 //   right away; the cached copy is served only when the network fails.
-const BUILD = 50;
+const BUILD = 51;
 const CACHE = `phonekeeb-b${BUILD}`;
 
 // Everything a launch needs, pinned to this build, including the
@@ -28,12 +29,14 @@ const ASSETS = [
   './game.html',
   './dictionary.html',
   './bench.html',
+  './qwerty.html',
   `./style.css?v=${BUILD}`,
   `./main.js?v=${BUILD}`,
   `./cards.js?v=${BUILD}`,
   `./game.js?v=${BUILD}`,
   `./dictionary.js?v=${BUILD}`,
   `./bench.js?v=${BUILD}`,
+  `./qwerty.js?v=${BUILD}`,
   `./wheel-svg.js?v=${BUILD}`,
   `./qwerty-map.js?v=${BUILD}`,
   // Lazy-loaded on the first emoji-button press, but precached anyway:
