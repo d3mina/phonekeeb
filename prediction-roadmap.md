@@ -127,12 +127,15 @@ and was reverted.
 comes from, and where the user's own typing history becomes a moat. Game
 case 12 is the argument in one line: a greeting is followed by a name,
 and no corpus holds either the greeting form or the nickname. The
-store itself is now well built, so two pieces remain. Seed the model from
-chat exports (`tools/build-personal.py`, still unwritten), then tune the
-blend weight, which has never been tuned against held-out data. The
-public Enron personalization set unblocks the tuning today. Published
-target: about 10% keystroke savings and 36% fewer word errors over a
-static model.
+store itself is now well built, so two pieces remain. Export and scrub
+self-authored chat logs via `tools/personal-sources-exports/`, clean
+typos and restore Czech diacritics via the self-contained
+`tools/personal-typos/` bundle (`personal-typos.cs`, `review-table.html`,
+and `review-cards.html`, shipped 2026-12-28 for Phase 1.5), seed the
+model (`tools/build-personal.py`, still unwritten), then tune the blend weight, which has never been tuned
+against held-out data. The public Enron personalization set unblocks the
+tuning today. Published target: about 10% keystroke savings and 36%
+fewer word errors over a static model.
 
 One thing the store now provides for free: the commit history and the
 typo queue are the corrections log that direction 4 needs for per-user

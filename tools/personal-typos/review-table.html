@@ -1,0 +1,1166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>review-words.tsv - Dense Table Editor</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0d1117;
+      --panel: #161b22;
+      --panel-2: #1c222b;
+      --border: #2d3440;
+      --fg: #e6edf3;
+      --muted: #8b949e;
+      --keep: #2ea043;
+      --keep-bg: rgba(46, 160, 67, 0.14);
+      --keep-fg: #56d364;
+      --drop: #da3633;
+      --drop-bg: rgba(218, 54, 51, 0.14);
+      --drop-fg: #ff7b72;
+      --map: #1f6feb;
+      --map-bg: rgba(31, 111, 235, 0.18);
+      --map-fg: #79c0ff;
+      --warn: #d29922;
+      --warn-fg: #e3b341;
+      --ai-bg: rgba(163, 113, 247, 0.16);
+      --ai-fg: #d2a8ff;
+      --row-hover: #1f2631;
+      --row-active: #243042;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font: 12.5px/1.35 var(--sans);
+      height: 100%;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 7px 12px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .title {
+      font-weight: 700;
+      font-size: 13px;
+      margin-right: 4px;
+      white-space: nowrap;
+    }
+    .btn, .filter-btn {
+      background: var(--panel-2);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 4px 8px;
+      font: 600 12px/1.2 var(--sans);
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+    }
+    .btn:hover, .filter-btn:hover { border-color: #58a6ff; }
+    .btn-primary {
+      background: #238636;
+      border-color: #2ea043;
+      color: #fff;
+    }
+    .btn-primary:hover { background: #2ea043; border-color: #3fb950; }
+    .btn-switch {
+      background: rgba(31, 111, 235, 0.2);
+      border-color: #388bfd;
+      color: #79c0ff;
+    }
+    .filter-group {
+      display: inline-flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .filter-btn.active {
+      background: #1f6feb;
+      border-color: #388bfd;
+      color: #fff;
+    }
+    .search-input {
+      background: var(--bg);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 4px 8px;
+      font: 12px/1.2 var(--mono);
+      width: 190px;
+    }
+    .search-input:focus { outline: none; border-color: #58a6ff; }
+    .spacer { flex: 1; }
+    .status-pill {
+      font: 600 11.5px/1.2 var(--mono);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .status-pill.dirty { color: var(--warn-fg); }
+    .status-pill.saved { color: var(--keep-fg); }
+
+    .subbar {
+      background: #11161d;
+      border-bottom: 1px solid var(--border);
+      padding: 4px 12px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      color: var(--muted);
+      font-size: 11.5px;
+    }
+    .kbd {
+      font: 600 10.5px/1 var(--mono);
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      padding: 2px 4px;
+      color: var(--fg);
+    }
+    .bulk-bar {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      color: var(--map-fg);
+      font-weight: 600;
+    }
+    .bulk-bar.visible { display: inline-flex; }
+
+    .empty-state {
+      max-width: 560px;
+      margin: 64px auto;
+      padding: 32px 24px;
+      background: var(--panel);
+      border: 2px dashed var(--border);
+      border-radius: 10px;
+      text-align: center;
+    }
+    .empty-state.dragover {
+      border-color: #58a6ff;
+      background: rgba(56, 139, 253, 0.1);
+    }
+    .empty-state h2 { margin: 0 0 8px; font-size: 17px; }
+    .empty-state p { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
+
+    .table-wrap {
+      overflow: auto;
+      flex: 1;
+      min-height: 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+    }
+    thead th {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: #131820;
+      border-bottom: 1px solid var(--border);
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      padding: 5px 6px;
+      text-align: left;
+      user-select: none;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    thead th:hover { color: var(--fg); }
+    thead th.num, tbody td.num { text-align: right; }
+    col.c-sel { width: 52px; }
+    col.c-act { width: 215px; }
+    col.c-word { width: 155px; }
+    col.c-cnt { width: 64px; }
+    col.c-days { width: 50px; }
+    col.c-src { width: 195px; }
+    col.c-hint { width: 235px; }
+    col.c-samp { width: auto; }
+
+    tbody tr {
+      border-bottom: 1px solid #1b212a;
+      height: 26px;
+    }
+    tbody tr.row-keep { background: rgba(46, 160, 67, 0.04); }
+    tbody tr.row-drop { background: rgba(218, 54, 51, 0.08); }
+    tbody tr.row-map { background: rgba(31, 111, 235, 0.11); }
+    tbody tr:hover { background: var(--row-hover); }
+    tbody tr.active-row {
+      background: var(--row-active) !important;
+      outline: 1px solid #388bfd;
+      outline-offset: -1px;
+    }
+    tbody td {
+      padding: 2px 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      vertical-align: middle;
+    }
+    td.sel-cell {
+      font: 11px var(--mono);
+      color: var(--muted);
+      position: relative;
+      padding-left: 8px;
+    }
+    tr.modified td.sel-cell::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 2px;
+      bottom: 2px;
+      width: 3px;
+      background: var(--warn-fg);
+      border-radius: 2px;
+    }
+    .sel-cell input { vertical-align: middle; margin: 0 4px 0 0; cursor: pointer; }
+
+    .act-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+    }
+    .act-pill {
+      border: 1px solid var(--border);
+      background: #12171e;
+      color: var(--muted);
+      border-radius: 4px;
+      padding: 1px 6px;
+      font: 700 10.5px/1.3 var(--mono);
+      cursor: pointer;
+    }
+    .act-pill:hover { color: var(--fg); border-color: #6e7681; }
+    .act-pill.on-keep {
+      background: var(--keep-bg);
+      border-color: var(--keep);
+      color: var(--keep-fg);
+    }
+    .act-pill.on-drop {
+      background: var(--drop-bg);
+      border-color: var(--drop);
+      color: var(--drop-fg);
+    }
+    .act-pill.on-map {
+      background: var(--map-bg);
+      border-color: var(--map);
+      color: var(--map-fg);
+    }
+    .map-inline {
+      width: 82px;
+      background: #0a0e13;
+      color: var(--map-fg);
+      border: 1px solid var(--map);
+      border-radius: 3px;
+      padding: 1px 4px;
+      font: 600 11.5px/1.2 var(--mono);
+    }
+    .map-inline:focus { outline: none; border-color: #79c0ff; }
+    .quick-map-btn {
+      border: 1px solid rgba(56, 139, 253, 0.45);
+      background: rgba(31, 111, 235, 0.12);
+      color: var(--map-fg);
+      border-radius: 3px;
+      padding: 1px 5px;
+      font: 600 10.5px/1.3 var(--mono);
+      cursor: pointer;
+      max-width: 88px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .quick-map-btn:hover { background: rgba(31, 111, 235, 0.28); }
+
+    .word-cell {
+      font: 700 12.5px/1.25 var(--mono);
+      color: var(--fg);
+    }
+    tr.row-drop .word-cell {
+      color: var(--drop-fg);
+      text-decoration: line-through;
+      opacity: 0.85;
+    }
+    tr.row-map .word-cell { color: var(--map-fg); }
+
+    .cnt-cell {
+      font: 600 12px/1.2 var(--mono);
+      position: relative;
+    }
+    .cnt-bar {
+      position: absolute;
+      right: 2px;
+      top: 4px;
+      bottom: 4px;
+      background: rgba(88, 166, 255, 0.13);
+      border-radius: 2px;
+      pointer-events: none;
+    }
+    .cnt-val { position: relative; z-index: 1; }
+    .days-cell { font: 11.5px/1.2 var(--mono); color: var(--muted); }
+
+    .src-badge {
+      display: inline-block;
+      padding: 0 4px;
+      margin-right: 3px;
+      border-radius: 3px;
+      font: 600 10.5px/1.4 var(--mono);
+      background: #1e2631;
+      color: #c9d1d9;
+    }
+    .src-discord { background: rgba(88, 101, 242, 0.22); color: #a5b4fc; }
+    .src-signal { background: rgba(59, 130, 246, 0.22); color: #93c5fd; }
+    .src-ai { background: var(--ai-bg); color: var(--ai-fg); }
+
+    .hint-cell { font: 11px/1.25 var(--mono); color: var(--muted); }
+    .hint-typo { color: var(--drop-fg); }
+    .hint-near { color: var(--warn-fg); }
+    .hint-abbrev { color: var(--keep-fg); }
+    .hint-ai { color: var(--ai-fg); }
+    .hint-link {
+      cursor: pointer;
+      text-decoration: underline;
+      text-decoration-style: dotted;
+    }
+    .hint-link:hover { color: var(--map-fg); }
+
+    .sample-cell { color: #b1bac4; font-size: 12px; }
+    .sample-hit {
+      background: rgba(227, 179, 65, 0.2);
+      color: #ffdcd7;
+      font-weight: 700;
+      padding: 0 3px;
+      border-radius: 3px;
+      font-family: var(--mono);
+    }
+    tr.row-keep .sample-hit {
+      background: rgba(46, 160, 67, 0.22);
+      color: #aff5b4;
+    }
+    tr.row-map .sample-hit {
+      background: rgba(31, 111, 235, 0.26);
+      color: #a5d6ff;
+    }
+  </style>
+  <script src="./personal-work/review-words.data.js"></script>
+  <script src="./review-words.data.js"></script>
+</head>
+<body>
+  <div class="topbar">
+    <span class="title">TSV Table Editor</span>
+    <button class="btn" id="btnOpen" title="Open review-words.tsv from disk">Open TSV</button>
+    <input type="file" id="fileInput" accept=".tsv,text/tab-separated-values,text/plain" hidden>
+    <button class="btn btn-primary" id="btnSave" title="Save edited review-words.tsv (Ctrl+S)">Save TSV (Ctrl+S)</button>
+    <button class="btn" id="btnCopy" title="Copy full TSV to clipboard">Copy TSV</button>
+    <button class="btn" id="btnReset" title="Revert all edits back to loaded TSV">Reset</button>
+
+    <div class="filter-group" id="filterGroup">
+      <button class="filter-btn active" data-filter="all">All</button>
+      <button class="filter-btn" data-filter="keep">KEEP</button>
+      <button class="filter-btn" data-filter="drop">DROP</button>
+      <button class="filter-btn" data-filter="map">MAP</button>
+      <button class="filter-btn" data-filter="modified">Edited</button>
+      <button class="filter-btn" data-filter="hinted">Near/Typo</button>
+      <button class="filter-btn" data-filter="ai">AI-Only</button>
+    </div>
+
+    <input class="search-input" id="searchInput" type="search" placeholder="Filter (/): word, hint, sample">
+    <span class="spacer"></span>
+    <span class="status-pill" id="statusPill">No file loaded</span>
+    <a class="btn btn-switch" id="linkCards" href="./review-cards.html">Card Whiz Mode -></a>
+  </div>
+
+  <div class="subbar">
+    <span>Keys: <span class="kbd">Up/Down</span> or <span class="kbd">Space</span> nav &middot; <span class="kbd">K</span>/<span class="kbd">1</span> KEEP &middot; <span class="kbd">D</span>/<span class="kbd">2</span> DROP &middot; <span class="kbd">M</span>/<span class="kbd">3</span> MAP &middot; <span class="kbd">Q</span> quick-MAP hint &middot; <span class="kbd">/</span> search &middot; <span class="kbd">Ctrl+S</span> save</span>
+    <span class="bulk-bar" id="bulkBar">
+      <span id="bulkCount">0 selected</span>
+      <button class="act-pill on-keep" id="bulkKeep">Set KEEP</button>
+      <button class="act-pill on-drop" id="bulkDrop">Set DROP</button>
+      <button class="act-pill" id="bulkClear">Clear</button>
+    </span>
+  </div>
+
+  <div id="emptyState" class="empty-state" hidden>
+    <h2>Load review-words.tsv</h2>
+    <p>Click <strong>Open TSV</strong> or drag and drop <code>personal-work/review-words.tsv</code> anywhere on this window.<br>
+    (Re-running <code>dotnet personal-typos.cs analyze</code> also writes <code>review-words.data.js</code> so this page preloads automatically.)</p>
+    <button class="btn btn-primary" id="btnOpenHero">Open review-words.tsv</button>
+  </div>
+
+  <div class="table-wrap" id="tableWrap" hidden>
+    <table>
+      <colgroup>
+        <col class="c-sel">
+        <col class="c-act">
+        <col class="c-word">
+        <col class="c-cnt">
+        <col class="c-days">
+        <col class="c-src">
+        <col class="c-hint">
+        <col class="c-samp">
+      </colgroup>
+      <thead>
+        <tr>
+          <th data-sort="idx"><input type="checkbox" id="selectAll" title="Select visible rows"> #</th>
+          <th data-sort="action">Action</th>
+          <th data-sort="word">Word</th>
+          <th class="num" data-sort="count">Count</th>
+          <th class="num" data-sort="days">Days</th>
+          <th data-sort="sources">Sources</th>
+          <th data-sort="hint">Hint (click target to MAP)</th>
+          <th>Sample Context</th>
+        </tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+
+  <script>
+    (() => {
+      const DRAFT_KEY = 'pk_personal_typos_draft_v1';
+
+      let rows = [];
+      let headerComments = [];
+      let fileHandle = null;
+      let datasetSig = '';
+      let activeFilter = 'all';
+      let searchQuery = '';
+      let sortField = 'idx';
+      let sortDir = 1;
+      let visibleRows = [];
+      let activeVisiblePos = 0;
+      let lastClickedIdx = -1;
+      let maxCount = 1;
+      const selectedIds = new Set();
+
+      const tbody = document.getElementById('tbody');
+      const tableWrap = document.getElementById('tableWrap');
+      const emptyState = document.getElementById('emptyState');
+      const statusPill = document.getElementById('statusPill');
+      const searchInput = document.getElementById('searchInput');
+      const filterGroup = document.getElementById('filterGroup');
+      const bulkBar = document.getElementById('bulkBar');
+      const bulkCount = document.getElementById('bulkCount');
+      const selectAllBox = document.getElementById('selectAll');
+
+      function extractHintTarget(hint) {
+        const m = /^(?:LIKELY_TYPO|NEAR):([^\s(]+)\(/.exec(hint || '');
+        return m ? m[1] : '';
+      }
+
+      function computeSignature(items) {
+        let h = 2166136261 >>> 0;
+        for (let i = 0; i < items.length; i++) {
+          const s = items[i].word + ':' + items[i].count;
+          for (let j = 0; j < s.length; j++) {
+            h ^= s.charCodeAt(j);
+            h = Math.imul(h, 16777619) >>> 0;
+          }
+        }
+        return items.length + '_' + h.toString(16);
+      }
+
+      function parseActionString(raw) {
+        const t = (raw || '').trim();
+        if (/^MAP:/i.test(t)) {
+          return { kind: 'MAP', mapTarget: t.slice(4).trim() };
+        }
+        if (/^DROP$/i.test(t)) {
+          return { kind: 'DROP', mapTarget: '' };
+        }
+        return { kind: 'KEEP', mapTarget: '' };
+      }
+
+      function formatAction(row) {
+        if (row.kind === 'MAP') {
+          return row.mapTarget.trim() ? 'MAP:' + row.mapTarget.trim() : 'DROP';
+        }
+        return row.kind;
+      }
+
+      function isModified(row) {
+        return formatAction(row) !== row.origAction;
+      }
+
+      function parseTsv(rawText) {
+        const lines = rawText.replace(/\r\n/g, '\n').split('\n');
+        const comments = [];
+        const parsed = [];
+        let seenData = false;
+
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
+          if (!line.trim()) continue;
+          if (line.trim().startsWith('#')) {
+            if (!seenData) comments.push(line);
+            continue;
+          }
+          const cols = line.split('\t');
+          if (cols.length < 2) continue;
+          if (cols[0].trim().toLowerCase() === 'action' && cols[1].trim().toLowerCase() === 'word') {
+            seenData = true;
+            continue;
+          }
+          seenData = true;
+          const actRaw = cols[0].trim();
+          const parsedAct = parseActionString(actRaw);
+          const word = (cols[1] || '').trim();
+          const count = Number(cols[2] || 0);
+          const days = Number(cols[3] || 0);
+          const sources = (cols[4] || '').trim();
+          const hint = (cols[5] || '').trim();
+          const sample = (cols[6] || '').trim();
+          const hintTarget = extractHintTarget(hint);
+          const aiOnly = hint.includes('AI_ONLY') || (
+            sources.length > 0 &&
+            sources.split(',').every((s) => /^(?:claude|chatgpt|gpt|openai|gemini):/i.test(s.trim()))
+          );
+          parsed.push({
+            idx: parsed.length + 1,
+            origAction: actRaw,
+            kind: parsedAct.kind,
+            mapTarget: parsedAct.mapTarget,
+            word,
+            count,
+            days,
+            sources,
+            hint,
+            hintTarget,
+            aiOnly,
+            sample,
+          });
+        }
+
+        headerComments = comments.length ? comments : [
+          '# Personal vocabulary and typo review table (edited in review-table.html).',
+          '# KEEP = enroll word; DROP = discard typo + break segment; MAP:<target> = replace word.',
+        ];
+        rows = parsed;
+        maxCount = Math.max(1, ...rows.map((r) => r.count));
+        datasetSig = computeSignature(rows);
+        selectedIds.clear();
+        restoreDraft();
+        emptyState.hidden = rows.length > 0;
+        tableWrap.hidden = rows.length === 0;
+        renderAll();
+      }
+
+      function serializeTsv() {
+        const out = [...headerComments, 'action\tword\tcount\tdays\tsources\thint\tsample'];
+        const keepBlock = rows.filter((r) => r.kind !== 'DROP');
+        const dropBlock = rows.filter((r) => r.kind === 'DROP');
+        if (keepBlock.length) {
+          out.push('# --- KEEP and MAP decisions ---');
+          for (const r of keepBlock) {
+            out.push([formatAction(r), r.word, r.count, r.days, r.sources, r.hint, r.sample].join('\t'));
+          }
+        }
+        if (dropBlock.length) {
+          out.push('# --- DROP decisions ---');
+          for (const r of dropBlock) {
+            out.push(['DROP', r.word, r.count, r.days, r.sources, r.hint, r.sample].join('\t'));
+          }
+        }
+        return out.join('\n') + '\n';
+      }
+
+      function saveDraft(cursorWord) {
+        try {
+          const edits = {};
+          for (const r of rows) {
+            if (isModified(r)) edits[r.word] = formatAction(r);
+          }
+          const prev = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null');
+          const cursor = cursorWord ?? (visibleRows[activeVisiblePos]?.word || prev?.cursorWord || '');
+          localStorage.setItem(DRAFT_KEY, JSON.stringify({
+            sig: datasetSig,
+            edits,
+            cursorWord: cursor,
+            ts: Date.now(),
+          }));
+        } catch {
+          // Ignore storage quota or strict file:// storage blocks.
+        }
+        updateCounters(false);
+      }
+
+      function restoreDraft() {
+        try {
+          const saved = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null');
+          if (!saved || saved.sig !== datasetSig || !saved.edits) return;
+          for (const r of rows) {
+            if (Object.prototype.hasOwnProperty.call(saved.edits, r.word)) {
+              const p = parseActionString(saved.edits[r.word]);
+              r.kind = p.kind;
+              r.mapTarget = p.mapTarget;
+            }
+          }
+          if (saved.cursorWord) {
+            const pos = rows.findIndex((r) => r.word === saved.cursorWord);
+            if (pos >= 0) activeVisiblePos = pos;
+          }
+        } catch {
+          // Ignore corrupt storage state.
+        }
+      }
+
+      function updateCounters(justSaved) {
+        let keepC = 0, dropC = 0, mapC = 0, modC = 0, hintC = 0, aiC = 0;
+        for (const r of rows) {
+          if (r.kind === 'KEEP') keepC++;
+          else if (r.kind === 'DROP') dropC++;
+          else mapC++;
+          if (isModified(r)) modC++;
+          if (r.hintTarget) hintC++;
+          if (r.aiOnly) aiC++;
+        }
+        const labels = {
+          all: `All (${rows.length})`,
+          keep: `KEEP (${keepC})`,
+          drop: `DROP (${dropC})`,
+          map: `MAP (${mapC})`,
+          modified: `Edited (${modC})`,
+          hinted: `Near/Typo (${hintC})`,
+          ai: `AI-Only (${aiC})`,
+        };
+        for (const btn of filterGroup.querySelectorAll('.filter-btn')) {
+          const k = btn.dataset.filter;
+          if (labels[k]) btn.textContent = labels[k];
+          btn.classList.toggle('active', k === activeFilter);
+        }
+
+        if (!rows.length) {
+          statusPill.textContent = 'No file loaded';
+          statusPill.className = 'status-pill';
+          return;
+        }
+        if (justSaved) {
+          statusPill.textContent = `Saved (${rows.length} rows, ${modC} edited)`;
+          statusPill.className = 'status-pill saved';
+        } else if (modC > 0) {
+          statusPill.textContent = `${modC} unsaved edits (draft cached)`;
+          statusPill.className = 'status-pill dirty';
+        } else {
+          statusPill.textContent = `${rows.length} rows loaded`;
+          statusPill.className = 'status-pill';
+        }
+
+        bulkCount.textContent = `${selectedIds.size} selected`;
+        bulkBar.classList.toggle('visible', selectedIds.size > 0);
+      }
+
+      function matchesFilter(r) {
+        if (activeFilter === 'keep' && r.kind !== 'KEEP') return false;
+        if (activeFilter === 'drop' && r.kind !== 'DROP') return false;
+        if (activeFilter === 'map' && r.kind !== 'MAP') return false;
+        if (activeFilter === 'modified' && !isModified(r)) return false;
+        if (activeFilter === 'hinted' && !r.hintTarget) return false;
+        if (activeFilter === 'ai' && !r.aiOnly) return false;
+        if (searchQuery) {
+          const q = searchQuery;
+          if (!r.word.toLowerCase().includes(q) &&
+              !r.hint.toLowerCase().includes(q) &&
+              !r.sources.toLowerCase().includes(q) &&
+              !r.sample.toLowerCase().includes(q) &&
+              !r.mapTarget.toLowerCase().includes(q)) {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      function escapeHtml(s) {
+        return String(s)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function renderSourcesHtml(sources) {
+        if (!sources) return '';
+        return sources.split(',').map((item) => {
+          const s = item.trim();
+          let cls = 'src-badge';
+          if (/^discord:/i.test(s)) cls += ' src-discord';
+          else if (/^signal:/i.test(s)) cls += ' src-signal';
+          else if (/^(?:claude|chatgpt|gpt|openai|gemini):/i.test(s)) cls += ' src-ai';
+          return `<span class="${cls}">${escapeHtml(s)}</span>`;
+        }).join('');
+      }
+
+      function renderHintHtml(r) {
+        if (!r.hint) return '';
+        let cls = 'hint-cell';
+        if (r.hint.startsWith('LIKELY_TYPO:')) cls += ' hint-typo';
+        else if (r.hint.startsWith('NEAR:')) cls += ' hint-near';
+        else if (r.hint.includes('CHAT_ABBREV')) cls += ' hint-abbrev';
+        else if (r.hint.includes('AI_ONLY')) cls += ' hint-ai';
+
+        if (r.hintTarget) {
+          const idx = r.hint.indexOf(r.hintTarget);
+          const before = escapeHtml(r.hint.slice(0, idx));
+          const tgt = escapeHtml(r.hintTarget);
+          const after = escapeHtml(r.hint.slice(idx + r.hintTarget.length));
+          return `<span class="${cls}">${before}<span class="hint-link" data-quickmap="${r.idx}" title="Click to set MAP:${tgt}">${tgt}</span>${after}</span>`;
+        }
+        return `<span class="${cls}">${escapeHtml(r.hint)}</span>`;
+      }
+
+      function renderSampleHtml(sample, word) {
+        if (!sample) return '';
+        const parts = sample.split(/\s+/);
+        const low = word.toLowerCase();
+        return parts.map((tok) => {
+          if (tok.toLowerCase() === low) {
+            return `<span class="sample-hit">${escapeHtml(tok)}</span>`;
+          }
+          return escapeHtml(tok);
+        }).join(' ');
+      }
+
+      function buildRowHtml(r, isActive) {
+        const modCls = isModified(r) ? ' modified' : '';
+        const actRowCls = isActive ? ' active-row' : '';
+        const kindCls = r.kind === 'KEEP' ? 'row-keep' : (r.kind === 'DROP' ? 'row-drop' : 'row-map');
+        const checked = selectedIds.has(r.idx) ? ' checked' : '';
+        const barPct = Math.min(100, Math.round((Math.log(r.count + 1) / Math.log(maxCount + 1)) * 92));
+
+        const keepOn = r.kind === 'KEEP' ? ' on-keep' : '';
+        const dropOn = r.kind === 'DROP' ? ' on-drop' : '';
+        const mapOn = r.kind === 'MAP' ? ' on-map' : '';
+
+        let mapExtra = '';
+        if (r.kind === 'MAP') {
+          mapExtra = `<input class="map-inline" type="text" data-mapinput="${r.idx}" value="${escapeHtml(r.mapTarget)}" placeholder="target">`;
+        } else if (r.hintTarget) {
+          mapExtra = `<button class="quick-map-btn" data-quickmap="${r.idx}" title="Set MAP:${escapeHtml(r.hintTarget)}">-> ${escapeHtml(r.hintTarget)}</button>`;
+        }
+
+        return `<tr class="${kindCls}${modCls}${actRowCls}" data-idx="${r.idx}">
+          <td class="sel-cell"><input type="checkbox" data-sel="${r.idx}"${checked}>${r.idx}</td>
+          <td>
+            <div class="act-group">
+              <button class="act-pill${keepOn}" data-act="KEEP" data-id="${r.idx}">KEEP</button>
+              <button class="act-pill${dropOn}" data-act="DROP" data-id="${r.idx}">DROP</button>
+              <button class="act-pill${mapOn}" data-act="MAP" data-id="${r.idx}">MAP</button>
+              ${mapExtra}
+            </div>
+          </td>
+          <td class="word-cell" title="${escapeHtml(r.word)}">${escapeHtml(r.word)}</td>
+          <td class="num cnt-cell"><span class="cnt-bar" style="width:${barPct}%"></span><span class="cnt-val">${r.count}</span></td>
+          <td class="num days-cell">${r.days}</td>
+          <td title="${escapeHtml(r.sources)}">${renderSourcesHtml(r.sources)}</td>
+          <td title="${escapeHtml(r.hint)}">${renderHintHtml(r)}</td>
+          <td class="sample-cell" title="${escapeHtml(r.sample)}">${renderSampleHtml(r.sample, r.word)}</td>
+        </tr>`;
+      }
+
+      function renderAll() {
+        const curWord = visibleRows[activeVisiblePos]?.word;
+        visibleRows = rows.filter(matchesFilter);
+
+        visibleRows.sort((a, b) => {
+          let cmp = 0;
+          if (sortField === 'idx') cmp = a.idx - b.idx;
+          else if (sortField === 'action') cmp = formatAction(a).localeCompare(formatAction(b));
+          else if (sortField === 'word') cmp = a.word.localeCompare(b.word);
+          else if (sortField === 'count') cmp = b.count - a.count;
+          else if (sortField === 'days') cmp = b.days - a.days;
+          else if (sortField === 'sources') cmp = a.sources.localeCompare(b.sources);
+          else if (sortField === 'hint') cmp = a.hint.localeCompare(b.hint);
+          return cmp !== 0 ? cmp * sortDir : (a.idx - b.idx);
+        });
+
+        if (curWord) {
+          const nextPos = visibleRows.findIndex((r) => r.word === curWord);
+          activeVisiblePos = nextPos >= 0 ? nextPos : Math.min(activeVisiblePos, Math.max(0, visibleRows.length - 1));
+        } else {
+          activeVisiblePos = Math.min(activeVisiblePos, Math.max(0, visibleRows.length - 1));
+        }
+
+        tbody.innerHTML = visibleRows.map((r, pos) => buildRowHtml(r, pos === activeVisiblePos)).join('');
+        selectAllBox.checked = visibleRows.length > 0 && visibleRows.every((r) => selectedIds.has(r.idx));
+        updateCounters(false);
+      }
+
+      function rerenderSingleRow(row, focusMapInput = false) {
+        const pos = visibleRows.indexOf(row);
+        if (pos < 0 || !matchesFilter(row)) {
+          renderAll();
+          return;
+        }
+        const tr = tbody.querySelector(`tr[data-idx="${row.idx}"]`);
+        if (!tr) {
+          renderAll();
+          return;
+        }
+        const tmp = document.createElement('tbody');
+        tmp.innerHTML = buildRowHtml(row, pos === activeVisiblePos);
+        const nextTr = tmp.firstElementChild;
+        tr.replaceWith(nextTr);
+        updateCounters(false);
+        if (focusMapInput) {
+          const inp = nextTr.querySelector(`input[data-mapinput="${row.idx}"]`);
+          if (inp) {
+            inp.focus();
+            inp.select();
+          }
+        }
+      }
+
+      function setActivePos(nextPos, scroll = true) {
+        if (!visibleRows.length) return;
+        const clamped = Math.max(0, Math.min(visibleRows.length - 1, nextPos));
+        const prevTr = tbody.querySelector('tr.active-row');
+        if (prevTr) prevTr.classList.remove('active-row');
+        activeVisiblePos = clamped;
+        const row = visibleRows[activeVisiblePos];
+        const nextTr = tbody.querySelector(`tr[data-idx="${row.idx}"]`);
+        if (nextTr) {
+          nextTr.classList.add('active-row');
+          if (scroll) nextTr.scrollIntoView({ block: 'nearest' });
+        }
+        saveDraft(row.word);
+      }
+
+      function setRowAction(row, kind, mapTarget = null, focusMap = false) {
+        row.kind = kind;
+        if (kind === 'MAP') {
+          if (mapTarget !== null) row.mapTarget = mapTarget;
+          else if (!row.mapTarget) row.mapTarget = row.hintTarget || row.word;
+        }
+        saveDraft(row.word);
+        rerenderSingleRow(row, focusMap);
+      }
+
+      tbody.addEventListener('click', (e) => {
+        const quickBtn = e.target.closest('[data-quickmap]');
+        if (quickBtn) {
+          const id = Number(quickBtn.dataset.quickmap);
+          const row = rows[id - 1];
+          if (row && row.hintTarget) {
+            const pos = visibleRows.indexOf(row);
+            if (pos >= 0) setActivePos(pos, false);
+            setRowAction(row, 'MAP', row.hintTarget, false);
+          }
+          return;
+        }
+
+        const actBtn = e.target.closest('[data-act]');
+        if (actBtn) {
+          const id = Number(actBtn.dataset.id);
+          const kind = actBtn.dataset.act;
+          const row = rows[id - 1];
+          if (row) {
+            const pos = visibleRows.indexOf(row);
+            if (pos >= 0) setActivePos(pos, false);
+            setRowAction(row, kind, null, kind === 'MAP');
+          }
+          return;
+        }
+
+        const selBox = e.target.closest('input[data-sel]');
+        if (selBox) {
+          const id = Number(selBox.dataset.sel);
+          if (e.shiftKey && lastClickedIdx > 0) {
+            const p1 = visibleRows.findIndex((r) => r.idx === lastClickedIdx);
+            const p2 = visibleRows.findIndex((r) => r.idx === id);
+            if (p1 >= 0 && p2 >= 0) {
+              const [lo, hi] = p1 < p2 ? [p1, p2] : [p2, p1];
+              for (let k = lo; k <= hi; k++) {
+                if (selBox.checked) selectedIds.add(visibleRows[k].idx);
+                else selectedIds.delete(visibleRows[k].idx);
+              }
+              renderAll();
+              return;
+            }
+          }
+          lastClickedIdx = id;
+          if (selBox.checked) selectedIds.add(id);
+          else selectedIds.delete(id);
+          updateCounters(false);
+          return;
+        }
+
+        const tr = e.target.closest('tr[data-idx]');
+        if (tr && !e.target.closest('input')) {
+          const id = Number(tr.dataset.idx);
+          const pos = visibleRows.findIndex((r) => r.idx === id);
+          if (pos >= 0) setActivePos(pos, false);
+        }
+      });
+
+      tbody.addEventListener('input', (e) => {
+        const inp = e.target.closest('input[data-mapinput]');
+        if (!inp) return;
+        const id = Number(inp.dataset.mapinput);
+        const row = rows[id - 1];
+        if (!row) return;
+        row.mapTarget = inp.value;
+        saveDraft(row.word);
+      });
+
+      tbody.addEventListener('keydown', (e) => {
+        const inp = e.target.closest('input[data-mapinput]');
+        if (!inp) return;
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          inp.blur();
+          setActivePos(activeVisiblePos + 1);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          inp.blur();
+        }
+      });
+
+      selectAllBox.addEventListener('change', () => {
+        if (selectAllBox.checked) {
+          for (const r of visibleRows) selectedIds.add(r.idx);
+        } else {
+          for (const r of visibleRows) selectedIds.delete(r.idx);
+        }
+        renderAll();
+      });
+
+      document.getElementById('bulkKeep').addEventListener('click', () => {
+        for (const id of selectedIds) {
+          const r = rows[id - 1];
+          if (r) r.kind = 'KEEP';
+        }
+        saveDraft();
+        renderAll();
+      });
+      document.getElementById('bulkDrop').addEventListener('click', () => {
+        for (const id of selectedIds) {
+          const r = rows[id - 1];
+          if (r) r.kind = 'DROP';
+        }
+        saveDraft();
+        renderAll();
+      });
+      document.getElementById('bulkClear').addEventListener('click', () => {
+        selectedIds.clear();
+        renderAll();
+      });
+
+      filterGroup.addEventListener('click', (e) => {
+        const btn = e.target.closest('.filter-btn');
+        if (!btn) return;
+        activeFilter = btn.dataset.filter;
+        activeVisiblePos = 0;
+        renderAll();
+      });
+
+      searchInput.addEventListener('input', () => {
+        searchQuery = searchInput.value.trim().toLowerCase();
+        activeVisiblePos = 0;
+        renderAll();
+      });
+
+      for (const th of document.querySelectorAll('thead th[data-sort]')) {
+        th.addEventListener('click', (e) => {
+          if (e.target === selectAllBox) return;
+          const field = th.dataset.sort;
+          if (sortField === field) sortDir = -sortDir;
+          else { sortField = field; sortDir = 1; }
+          renderAll();
+        });
+      }
+
+      async function openTsvPicker() {
+        if (window.showOpenFilePicker) {
+          try {
+            const [handle] = await window.showOpenFilePicker({
+              types: [{ description: 'TSV review file', accept: { 'text/tab-separated-values': ['.tsv', '.txt'] } }],
+              multiple: false,
+            });
+            fileHandle = handle;
+            const file = await handle.getFile();
+            parseTsv(await file.text());
+            return;
+          } catch (err) {
+            if (err && err.name === 'AbortError') return;
+          }
+        }
+        document.getElementById('fileInput').click();
+      }
+
+      async function saveTsvFile() {
+        if (!rows.length) return;
+        const content = serializeTsv();
+        if (fileHandle && fileHandle.createWritable) {
+          try {
+            const writable = await fileHandle.createWritable();
+            await writable.write(content);
+            await writable.close();
+            updateCounters(true);
+            return;
+          } catch {
+            // Fall through to save picker or download.
+          }
+        }
+        if (window.showSaveFilePicker) {
+          try {
+            fileHandle = await window.showSaveFilePicker({
+              suggestedName: 'review-words.tsv',
+              types: [{ description: 'TSV review file', accept: { 'text/tab-separated-values': ['.tsv'] } }],
+            });
+            const writable = await fileHandle.createWritable();
+            await writable.write(content);
+            await writable.close();
+            updateCounters(true);
+            return;
+          } catch (err) {
+            if (err && err.name === 'AbortError') return;
+          }
+        }
+        const blob = new Blob([content], { type: 'text/tab-separated-values;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'review-words.tsv';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        updateCounters(true);
+      }
+
+      document.getElementById('btnOpen').addEventListener('click', openTsvPicker);
+      document.getElementById('btnOpenHero').addEventListener('click', openTsvPicker);
+      document.getElementById('fileInput').addEventListener('change', async (e) => {
+        const f = e.target.files?.[0];
+        if (!f) return;
+        fileHandle = null;
+        parseTsv(await f.text());
+        e.target.value = '';
+      });
+      document.getElementById('btnSave').addEventListener('click', saveTsvFile);
+      document.getElementById('btnCopy').addEventListener('click', async () => {
+        if (!rows.length) return;
+        await navigator.clipboard.writeText(serializeTsv());
+        statusPill.textContent = 'Copied TSV to clipboard';
+        statusPill.className = 'status-pill saved';
+      });
+      document.getElementById('btnReset').addEventListener('click', () => {
+        if (!rows.length) return;
+        for (const r of rows) {
+          const p = parseActionString(r.origAction);
+          r.kind = p.kind;
+          r.mapTarget = p.mapTarget;
+        }
+        try { localStorage.removeItem(DRAFT_KEY); } catch {}
+        renderAll();
+      });
+
+      // Drag and drop anywhere on window.
+      window.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        emptyState.classList.add('dragover');
+      });
+      window.addEventListener('dragleave', () => emptyState.classList.remove('dragover'));
+      window.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        emptyState.classList.remove('dragover');
+        const item = e.dataTransfer?.items?.[0];
+        if (item && item.getAsFileSystemHandle) {
+          try {
+            const h = await item.getAsFileSystemHandle();
+            if (h && h.kind === 'file') {
+              fileHandle = h;
+              const f = await h.getFile();
+              parseTsv(await f.text());
+              return;
+            }
+          } catch {}
+        }
+        const f = e.dataTransfer?.files?.[0];
+        if (f) {
+          fileHandle = null;
+          parseTsv(await f.text());
+        }
+      });
+
+      // Sync draft edits if edited simultaneously in review-cards.html.
+      window.addEventListener('storage', (e) => {
+        if (e.key === DRAFT_KEY && rows.length) {
+          restoreDraft();
+          renderAll();
+        }
+      });
+
+      // Global spreadsheet keyboard navigation.
+      window.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+          e.preventDefault();
+          saveTsvFile();
+          return;
+        }
+        const inInput = e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA';
+        if (inInput) {
+          if (e.key === 'Escape') e.target.blur();
+          return;
+        }
+        if (e.key === '/') {
+          e.preventDefault();
+          searchInput.focus();
+          searchInput.select();
+          return;
+        }
+        if (!visibleRows.length) return;
+        const cur = visibleRows[activeVisiblePos];
+
+        if (e.key === 'ArrowDown' || e.key === ' ' || e.key.toLowerCase() === 'n') {
+          e.preventDefault();
+          setActivePos(activeVisiblePos + 1);
+        } else if (e.key === 'ArrowUp' || e.key.toLowerCase() === 'p') {
+          e.preventDefault();
+          setActivePos(activeVisiblePos - 1);
+        } else if (!e.repeat && (e.key === '1' || e.key.toLowerCase() === 'k')) {
+          e.preventDefault();
+          setRowAction(cur, 'KEEP');
+          setActivePos(activeVisiblePos + 1);
+        } else if (!e.repeat && (e.key === '2' || e.key.toLowerCase() === 'd' || e.key === 'Delete')) {
+          e.preventDefault();
+          setRowAction(cur, 'DROP');
+          setActivePos(activeVisiblePos + 1);
+        } else if (!e.repeat && (e.key === '3' || e.key.toLowerCase() === 'm')) {
+          e.preventDefault();
+          setRowAction(cur, 'MAP', null, true);
+        } else if (!e.repeat && e.key.toLowerCase() === 'q' && cur.hintTarget) {
+          e.preventDefault();
+          setRowAction(cur, 'MAP', cur.hintTarget, false);
+          setActivePos(activeVisiblePos + 1);
+        }
+      });
+
+      if (typeof window.__REVIEW_TSV__ === 'string' && window.__REVIEW_TSV__.trim()) {
+        parseTsv(window.__REVIEW_TSV__);
+      } else {
+        emptyState.hidden = false;
+      }
+    })();
+  </script>
+</body>
+</html>
