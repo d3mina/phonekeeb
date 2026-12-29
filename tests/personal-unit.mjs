@@ -492,4 +492,67 @@ await addWordsChunked(chunkPred, [['en', [['alpha', 10], ['beta', 9], ['gamma', 
 check('addWordsChunked streams chunks and invokes caller yield hook',
   chunkPred.predict('gam', 3).includes('gamma') && yields === 2);
 
+// --- Persisted PersonalModel blend weight & settled 6000-word latency ---
+const weightedStore = validatePersonalStore(JSON.stringify({
+  v: 2,
+  day: 20000,
+  weight: 0.42,
+  uni: { customalpha: 4 },
+}));
+check('validatePersonalStore accepts valid weight and round-trips in toJSON',
+  weightedStore.weight === 0.42 && weightedStore.toJSON().weight === 0.42);
+check('default PersonalModel omits weight from toJSON',
+  !('weight' in new PersonalModel(null).toJSON()));
+
+let badWeightRejected = 0;
+for (const badW of [0.01, 0.95, '0.3', NaN]) {
+  try {
+    validatePersonalStore({ v: 2, weight: badW, uni: { hello: 2 } });
+  } catch {
+    badWeightRejected++;
+  }
+}
+check('validatePersonalStore rejects out-of-range or non-numeric weight', badWeightRejected === 4);
+
+const mergeDest = new PersonalModel(null);
+mergeDest.merge(weightedStore);
+check('PersonalModel.merge adopts incoming persisted weight', mergeDest.weight === 0.42);
+
+const weightPredAuto = new Predictor([{ id: 'en', words: [['hello', 9900], ['world', 100]] }]);
+const lowWeightModel = new PersonalModel({ v: 2, weight: 0.05, uni: { world: 10 } });
+const highWeightModel = new PersonalModel({ v: 2, weight: 0.80, uni: { world: 10 } });
+weightPredAuto.setPersonal(lowWeightModel);
+const lowScoreWorld = weightPredAuto.predictWithScores('wor', 3).find((x) => x.word === 'world')?.score ?? 0;
+weightPredAuto.setPersonal(highWeightModel);
+const highScoreWorld = weightPredAuto.predictWithScores('wor', 3).find((x) => x.word === 'world')?.score ?? 0;
+weightPredAuto.setPersonal(highWeightModel, { weight: 0.05 });
+const overriddenScoreWorld = weightPredAuto.predictWithScores('wor', 3).find((x) => x.word === 'world')?.score ?? 0;
+check('Predictor honors store-persisted PersonalModel.weight unless overridden',
+  highScoreWorld > lowScoreWorld * 4 && Math.abs(overriddenScoreWorld - lowScoreWorld) < 1e-12,
+  JSON.stringify({ lowScoreWorld, highScoreWorld, overriddenScoreWorld }));
+
+{
+  const benchPred = new Predictor([
+    { id: 'en', words: WORDS_EN },
+    { id: 'cs', words: WORDS_CS },
+  ]);
+  const settledCtx = { prev: 'to', recent: ['já', 'jsem', 'to'] };
+  const measureMs = () => {
+    for (let i = 0; i < 20; i++) benchPred.predict('', 6, settledCtx);
+    const t0 = performance.now();
+    const iters = 120;
+    for (let i = 0; i < iters; i++) benchPred.predict('', 6, settledCtx);
+    return (performance.now() - t0) / iters;
+  };
+  const baseMs = measureMs();
+  const bigUni = {};
+  for (let i = 0; i < 3000; i++) bigUni[WORDS_EN[i][0]] = 4;
+  for (let i = 0; i < 3000; i++) bigUni[WORDS_CS[i][0]] = 4;
+  benchPred.setPersonal(new PersonalModel({ v: 2, day: 20000, uni: bigUni }));
+  const settledPersMs = measureMs();
+  check('settled next-word prediction with 6000-word PersonalModel stays fast',
+    settledPersMs < 3.0 && settledPersMs <= baseMs * 3.0 + 0.6,
+    `base=${baseMs.toFixed(3)}ms, settledPers=${settledPersMs.toFixed(3)}ms`);
+}
+
 process.exit(failures ? 1 : 0);

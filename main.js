@@ -7,6 +7,7 @@ import {
   parseTextContext, applyAcceptedSuggestion,
   addWordsChunked, attachNeuralModels, loadMiniLM,
 } from './engine/index.js';
+import { getPersonalLmRecord, readPersonalLmStamp } from './personal-lm-store.js';
 import { WORDS as WORDS_EN } from './engine/data/words-en.js';
 import { WORDS as WORDS_CS } from './engine/data/words-cs.js';
 import { BIGRAMS as BIGRAMS_EN } from './engine/data/bigrams-en.js';
@@ -100,6 +101,9 @@ window.addEventListener('pageshow', (e) => {
   personal = loadPersonal();
   predictor.setPersonal(personal);
   learnTracker.setModel(personal);
+  if (neuralEnabled && readPersonalLmStamp() !== loadedLmStamp) {
+    loadNeuralModels({ force: true });
+  }
   renderSuggestions();
 });
 
@@ -997,25 +1001,74 @@ const NEURAL_KEY = 'phonekeeb.neuralLm';
 let neuralEnabled = true;
 try { neuralEnabled = localStorage.getItem(NEURAL_KEY) !== '0'; } catch {}
 let lmGen = 0;
+let loadedLmStamp = '';
 
-async function loadNeuralModels() {
-  if (!neuralEnabled || document.body.dataset.neuralLm === '1') return;
+async function loadStockNeuralModel(lang) {
+  const lm = await loadMiniLM(`./engine/data/lm-${lang}.bin?v=${BUILD}`, { lang });
+  return { lm, personal: false };
+}
+
+async function loadOneNeuralModel(lang) {
+  const saved = await getPersonalLmRecord(lang);
+  if (saved?.bytes) {
+    try {
+      const lm = await loadMiniLM(saved.bytes, { lang });
+      return { lm, personal: true };
+    } catch {
+      // Unreadable IndexedDB blob: fall back cleanly to the shipped stock binary.
+    }
+  }
+  return loadStockNeuralModel(lang);
+}
+
+async function attachOneNeuralModel(lang, res, isCancelled) {
+  if (isCancelled()) return null;
+  if (res.personal) {
+    try {
+      const ok = await attachNeuralModels(predictor, [[lang, res.lm]], { isCancelled });
+      return ok ? res : null;
+    } catch {
+      // Stale IndexedDB personal .bin (for example, vocabFnv mismatch after a
+      // vocabulary update): fall back to stock for this language alone.
+      if (isCancelled()) return null;
+      const stockRes = await loadStockNeuralModel(lang);
+      const ok = await attachNeuralModels(predictor, [[lang, stockRes.lm]], { isCancelled });
+      return ok ? stockRes : null;
+    }
+  }
+  const ok = await attachNeuralModels(predictor, [[lang, res.lm]], { isCancelled });
+  return ok ? res : null;
+}
+
+async function loadNeuralModels({ force = false } = {}) {
+  if (!neuralEnabled || (!force && document.body.dataset.neuralLm === '1')) return;
   const myGen = ++lmGen;
+  const stampAtStart = readPersonalLmStamp();
+  const isCancelled = () => !neuralEnabled || myGen !== lmGen;
   lmError = '';
   try {
-    const [enLm, csLm] = await Promise.all([
-      loadMiniLM(`./engine/data/lm-en.bin?v=${BUILD}`, { lang: 'en' }),
-      loadMiniLM(`./engine/data/lm-cs.bin?v=${BUILD}`, { lang: 'cs' }),
+    const [enLoaded, csLoaded] = await Promise.all([
+      loadOneNeuralModel('en'),
+      loadOneNeuralModel('cs'),
     ]);
-    const attached = await attachNeuralModels(
-      predictor,
-      [['en', enLm], ['cs', csLm]],
-      { after: extReady, isCancelled: () => !neuralEnabled || myGen !== lmGen },
-    );
-    if (!attached) return;
+    await extReady;
+    if (isCancelled()) return;
+    const enRes = await attachOneNeuralModel('en', enLoaded, isCancelled);
+    if (!enRes) return;
+    const csRes = await attachOneNeuralModel('cs', csLoaded, isCancelled);
+    if (!csRes) return;
+    loadedLmStamp = stampAtStart;
+    document.body.dataset.neuralLmSource = enRes.personal && csRes.personal
+      ? 'personal'
+      : enRes.personal
+        ? 'personal-en'
+        : csRes.personal
+          ? 'personal-cs'
+          : 'stock';
   } catch (e) {
     if (!neuralEnabled || myGen !== lmGen) return;
     predictor.clearNeuralModels();
+    delete document.body.dataset.neuralLmSource;
     document.body.dataset.neuralLm = 'failed';
     lmError = e?.message ? String(e.message).slice(0, 40) : 'failed';
     renderHud();
@@ -1038,6 +1091,7 @@ if (neuralLmEl) {
       predictor.clearNeuralModels();
       lmError = '';
       delete document.body.dataset.neuralLm;
+      delete document.body.dataset.neuralLmSource;
       renderHud();
       renderSuggestions();
     }

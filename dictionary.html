@@ -162,6 +162,18 @@ button { font: inherit; color: inherit; background: none; border: none; padding:
     <button id="clearLog" type="button" class="danger">Clear history</button>
     <button id="forgetAll" type="button" class="danger">Forget everything</button>
   </div>
+  <h2>Personal neural LM</h2>
+  <p class="stats" id="lmStatus">EN stock · CS stock</p>
+  <div class="actions">
+    <!-- Omit accept=".bin,..." so iOS Safari Files does not map .bin to
+         MacBinary and gray out .personal.bin files; JS validates MLM1
+         magic and vocabChecksum before saving. -->
+    <label class="file">Import EN .bin
+      <input id="importLmEn" type="file" /></label>
+    <label class="file">Import CS .bin
+      <input id="importLmCs" type="file" /></label>
+    <button id="resetLm" type="button" class="danger">Reset neural .bin</button>
+  </div>
   <details>
     <summary class="stats">Advanced: raw store</summary>
     <p class="stats">The whole store as JSON. Editing it by hand is the
@@ -188,17 +200,18 @@ button { font: inherit; color: inherit; background: none; border: none; padding:
 <script type="importmap">
 {
   "imports": {
-    "./engine/index.js": "./engine/index.js?v=48",
-    "./engine/prediction.js": "./engine/prediction.js?v=48",
-    "./engine/mini-lm.js": "./engine/mini-lm.js?v=48",
-    "./engine/session.js": "./engine/session.js?v=48",
-    "./engine/data/words-en.js": "./engine/data/words-en.js?v=48",
-    "./engine/data/words-cs.js": "./engine/data/words-cs.js?v=48",
-    "./engine/data/words-ext-en.js": "./engine/data/words-ext-en.js?v=48",
-    "./engine/data/words-ext-cs.js": "./engine/data/words-ext-cs.js?v=48"
+    "./personal-lm-store.js": "./personal-lm-store.js?v=50",
+    "./engine/index.js": "./engine/index.js?v=50",
+    "./engine/prediction.js": "./engine/prediction.js?v=50",
+    "./engine/mini-lm.js": "./engine/mini-lm.js?v=50",
+    "./engine/session.js": "./engine/session.js?v=50",
+    "./engine/data/words-en.js": "./engine/data/words-en.js?v=50",
+    "./engine/data/words-cs.js": "./engine/data/words-cs.js?v=50",
+    "./engine/data/words-ext-en.js": "./engine/data/words-ext-en.js?v=50",
+    "./engine/data/words-ext-cs.js": "./engine/data/words-ext-cs.js?v=50"
   }
 }
 </script>
-<script type="module" src="dictionary.js?v=48"></script>
+<script type="module" src="dictionary.js?v=50"></script>
 </body>
 </html>

@@ -10,7 +10,7 @@
 //   revalidates GitHub Pages' 10-minute HTTP cache. An online launch
 //   therefore gets the newest index (and with it the newest ?v= set)
 //   right away; the cached copy is served only when the network fails.
-const BUILD = 48;
+const BUILD = 50;
 const CACHE = `phonekeeb-b${BUILD}`;
 
 // Everything a launch needs, pinned to this build, including the
@@ -47,6 +47,7 @@ const ASSETS = [
   `./layout.js?v=${BUILD}`,
   `./layouts.js?v=${BUILD}`,
   `./themes.js?v=${BUILD}`,
+  `./personal-lm-store.js?v=${BUILD}`,
   `./engine/index.js?v=${BUILD}`,
   `./engine/prediction.js?v=${BUILD}`,
   `./engine/mini-lm.js?v=${BUILD}`,

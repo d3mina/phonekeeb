@@ -445,9 +445,16 @@ weight to the glide targets the language model expects next.
   without chip taps cannot drown out diacritic restoration. Each learned word records its previous word,
   or a start-of-message token when it opens the text or follows a
   newline, so the model also predicts first words. Scores blend as
-  0.7 x static + 0.3 x personal, with stupid backoff inside the
-  personal store too; the personal share carries no language prior
-  (the user's words are their language). A small store makes
+  `(1 - w) * static + w * personal` where `w` defaults to `0.3`
+  (`options.personalWeight` or an offline-tuned `weight` stored inside
+  `personal-model.json`), with stupid backoff inside the personal store
+  too. Personal bigram, trigram, and
+  start-of-message hits carry no language prior, while context-free
+  personal unigram backoff on 0-to-1-letter prefixes scales by each
+  word's Bayesian active-language share once the sticky HMM settles past
+  0.70, preventing English unigram giants ("the", "and") from intruding
+  into settled Czech strips and Czech unigram giants ("že", "jsem") from
+  intruding into settled English strips. A small store makes
   personal probabilities large, so a twice-typed phrase already
   outranks any corpus word. Out-of-vocabulary words enroll as
   candidates after 2 sightings (before that only the verbatim chip
@@ -485,8 +492,34 @@ weight to the glide targets the language model expects next.
   never typed is how one is added by hand. The verbatim chip is
   deliberately exempt from the block list: it echoes what was just
   typed rather than proposing anything.
-- Planned: seeding the personal model from chat exports
-  (tools/build-personal.py in the research doc).
+- Offline personal model and neural LM builder
+  (`tools/personal-build/personal-build.cs`, shipped 2026-12-28): a
+  single-file `.NET 11` tool with zero NuGet packages and zero external
+  binaries that reads `cleaned-messages.jsonl` and
+  `approved-words.json` (from `tools/personal-typos/`), splits each
+  language chronologically into oldest 90% train and newest 10%
+  held-out test, and produces three outputs in one run:
+  1. `personal-model.json`: segment-safe `PersonalModel` v2 counts with
+     `SENT_START` attached only to a message's first segment,
+     540-day exponential recency weighting, automatic Czech count
+     rebalancing toward a 40% share (`--cs-share 0.40`), explicit-case
+     pinning of `approved-words.json` words at a floor of 3, recurring
+     out-of-vocabulary enrollment floor of 2 preserved during budget
+     trimming, validation-tuned blend `weight`, pruning to
+     at most 18000 unigrams and 45000 bigram and trigram pairs, and
+     integer rescaling to `--target-tokens 35000` (leaving 15000 tokens
+     of headroom below `DECAY_LIMIT = 50000`).
+  2. `lm-en.personal.bin` and `lm-cs.personal.bin`: gzipped `MLM1` v1
+     `StripedLM` binaries with L2-anchored `headBias` and `lnF`
+     fine-tuned in parallel SIMD C# over pre-scheduled bounded positions
+     of the frozen 6-layer backbone, guarded by chronological validation
+     loss (reverting to stock weights if validation NLL does not
+     improve), calibrated `<unk>` tail allocation, and zero extra
+     runtime bytes.
+  3. A privacy-safe numeric-only 4-row held-out ablation report on
+     newest 10% English and newest 10% Czech separately, sweeping
+     `PERSONAL_WEIGHT` (`0.10 .. 0.45`) and L2 regularization (`tau`)
+     with zero personal words printed to stdout.
 
 ## Learned words page (dictionary.html)
 
@@ -540,13 +573,25 @@ show.
   of step with the model.
 - The gear panel holds the store's size, Copy JSON, Download, Import
   file (replace), Merge file (additive count merge), Clear history,
-  Forget everything, and an Advanced section with the raw JSON editable
-  by hand (Merge store or Replace store). Explicit imports and raw edits
-  validate the payload (5 MB file cap, 20000 word cap, 50000 context and
-  pair cap, finite positive integer counts, and 1 to 24 character word
-  tokens with no spaces or control characters so `foldKey()` stays
-  unambiguous), while startup loading sanitizes bad entries and degrades
-  a broken container to empty instead of throwing.
+  Forget everything, a Personal neural LM section (`Import EN .bin`,
+  `Import CS .bin`, and `Reset neural .bin`), and an Advanced section
+  with the raw JSON editable by hand (Merge store or Replace store).
+  Explicit JSON imports and raw edits validate the payload (5 MB file
+  cap, 20000 word cap, 50000 context and pair cap, finite positive
+  integer counts, and 1 to 24 character word tokens with no spaces or
+  control characters so `foldKey()` stays unambiguous), while startup
+  loading sanitizes bad entries and degrades a broken container to empty
+  instead of throwing. Personal neural `.bin` imports run through
+  `personal-lm-store.js` (outside `engine/` so `engine/` stays free of
+  `IndexedDB`), verifying the `MLM1` header and FNV-1a `vocabChecksum`
+  against the full language lexicon before saving to `IndexedDB`
+  (`phonekeeb.personalLm`, 25 MB cap per binary). When personal `.bin`
+  models are stored, `dictionary.html` appends `lm:personal` to its
+  header stats line, and `main.js` loads the saved `IndexedDB` binaries
+  ahead of `./engine/data/lm-{en,cs}.bin` (falling back per language to
+  the shipped stock `.bin` if a saved binary fails parsing or
+  `vocabChecksum` binding after a vocabulary update, and updating
+  automatically on back/forward-cache restores).
 - Views cap at 300 rows with a line saying how many were left out;
   search reaches the tail. An expanded word shows at most 8 pairs per
   direction.
@@ -1079,7 +1124,8 @@ Tuned constants, one place to read them all:
 | Candidate scan | core first-letter bucket + active n-gram ext successors + columnar 1/2/3/4-letter ext buckets (`EXT_BUCKET_CAP = 64` for lengths 1 to 3) + 4-letter SymSpell ext typo buckets |
 | Extension load chunk | 4000 words per slice (~6 ms time budget) |
 | Language posterior | sticky 2-state HMM, window 8 words, switch prob 0.05, cognate margin 1.2 (settled >= 0.58), log-odds clamp 2.5, prefix-length floors `[0.005, 0.005, 0.02, 0.05]` |
-| Personal blend | 0.3 x personal + 0.7 x static |
+| Personal blend | `w * personal + (1 - w) * static` (`w = 0.3` default, `personalModel.weight` in `[0.05, 0.85]` when imported, or `options.personalWeight`); context-free personal unigram backoff on 0..1-letter prefixes scales by Bayesian language share when sticky HMM >= 0.70 |
+| Offline personal builder | `tools/personal-build/personal-build.cs` (`.NET 11`, zero NuGet): 90/10 per-language chronological split, 540-day half-life, 40% CS share target, caps `18000` words / `45000` bi / `45000` tri, rescaled to `35000` tokens (`< 50000` decay cap), L2-anchored `StripedLM` `MLM1` v1 `headBias + lnF` fine-tuning, local `IndexedDB` `.bin` import (`25 MB` cap) |
 | Personal enrollment | out-of-vocabulary words need 2 sightings |
 | Personal decay | halve all counts past 50000 learned tokens |
 | Personal time decay | halve everything once per 30 days since the last sweep; at most 24 catch-up sweeps |

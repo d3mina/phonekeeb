@@ -84,4 +84,11 @@ tools/personal-sources-exports/**/*.jsonl
 tools/personal-sources-exports/**/conversations*.json
 tools/personal-sources-exports/**/exports/
 tools/personal-sources-exports/**/artifacts/
+*.personal.bin
+tools/personal-build/*.jsonl
+tools/personal-build/personal-work/
+tools/personal-build/data/
+tools/personal-build/approved-words.json
+tools/personal-build/personal-model.json
+tools/personal-build/*.bin
 __pycache__/

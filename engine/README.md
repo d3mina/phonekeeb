@@ -10,20 +10,21 @@ Use `./engine/index.js` as the single entry point from any UI host (web keyboard
 1. Zero imports may escape `engine/` (no `../` specifiers).
 2. Zero references may touch browser DOM or storage globals (`window`, `document`, `localStorage`, `HTMLElement`, `canvas`, `navigator`) or 8pen wheel identifiers (`GestureDecoder`, `SECTOR_COLORS`, `landingSector`).
 
-The host owns persistence (for example `localStorage`, `chrome.storage.local`, or iOS `UserDefaults`) and passes plain data or callbacks into `engine/`.
+The host owns persistence (for example `localStorage`, `IndexedDB`, `chrome.storage.local`, or iOS `UserDefaults`) and passes plain data, `Uint8Array` model buffers, or callbacks into `engine/`. In the web prototype, `personal-lm-store.js` at the repository root manages local `IndexedDB` storage for user-supplied `lm-{en,cs}.personal.bin` files produced by `tools/personal-build/personal-build.cs`, keeping `engine/` completely storage-free.
 
 ## Public API (`engine/index.js`)
 
 ### Core Predictor (`engine/prediction.js`)
 - `new Predictor(sources, options)`: Build a single-language or mixed-language predictor from `[{ id, words, bigrams, trigrams, neural }]`.
   - `options.typoScorer`: Optional `(candidateKey, typedPrefix, candidateWord) => number` multiplier in `[0, 1]` that replaces edit-distance-1 `defaultTypoScorer` with a custom input-noise model (such as continuous key or stroke posteriors).
+  - `options.personalWeight`: Optional linear weight in `[0, 1]` on `PersonalModel` probabilities (default `0.3`; overrides any store-persisted `personalModel.weight`).
 - `predictor.predict(prefix, limit, context)`: Return up to `limit` display-cased suggestion strings for `prefix` under `context` (`{ prev, prev2, recent, start, textBefore }`).
 - `predictor.predictWithScores(prefix, limit, context)`: Return ranked objects `{ word, score, prob, typo, verbatim }` matching `predict()` order, where `prob` is normalized over the active candidate mass (`0` for the verbatim fallback chip).
 - `predictor.addWords(langId, words)`: Append extension unigram entries (`[[word, count], ...]`) into compact columnar prefix and SymSpell buckets.
 - `predictor.setTrigrams(langId, trigrams)` / `predictor.clearTrigrams()`: Attach or drop lazy-loaded trigram tables.
 - `predictor.setNeuralModel(langId, miniLm, options)` / `predictor.clearNeuralModels()`: Attach or drop `MiniLM` instances.
 - `predictor.prefetchContext(context)`: Advance incremental neural KV and conv state ahead of the first keystroke of a word.
-- `predictor.setPersonal(personalModel)`: Bind a `PersonalModel` for count blending, custom vocabulary enrollment, pinned casing, block-list filtering, and unaccented Czech twin suppression.
+- `predictor.setPersonal(personalModel, options)`: Bind a `PersonalModel` (using `options.weight`, else `personalModel.weight` when present, else `0.3`) for count blending, custom vocabulary enrollment, pinned casing, block-list filtering, cross-language unigram backoff damping on 0-to-1-letter prefixes, and unaccented Czech twin suppression.
 - String and edit helpers: `stripDiacritics`, `matchKey`, `applyPrefixCase`, `withinOneEdit`, `withinOneEditPrefix`, `defaultTypoScorer`.
 
 ### Neural Language Model (`engine/mini-lm.js`)
@@ -31,7 +32,7 @@ The host owns persistence (for example `localStorage`, `chrome.storage.local`, o
 - `MiniLM`: Causal `StripedLM` word-level runtime supporting per-row `INT8` and group-32 `INT4` weights, incremental 48-token KV/conv caching, and FNV-1a vocabulary checksum verification (`vocabChecksum`).
 
 ### Personalization Store (`engine/prediction.js`)
-- `new PersonalModel(data)`: On-device unigram, bigram, and trigram store with 50,000-token count halving, 30-day exponential time decay (`ageIfDue()`), `pin()`, `unpin()`, `block()`, `unblock()`, `forget()`, `forgetPair()`, `merge()`, `clearLog()`, and `toJSON()`.
+- `new PersonalModel(data)`: On-device unigram, bigram, and trigram store (plus optional offline-tuned `weight` in `[0.05, 0.85]`) with 50,000-token count halving, 30-day exponential time decay (`ageIfDue()`), `pin()`, `unpin()`, `block()`, `unblock()`, `forget()`, `forgetPair()`, `merge()`, `clearLog()`, and `toJSON()`.
 - `validatePersonalStore(input)`: Strict size, count, and token validator for user-supplied JSON imports (`isValidWord`, `SENT_START`, `MAX_WORD_LEN`, `WORDS_CAP`, `CTX_CAP`, `MAX_IMPORT_BYTES`, `dayNumber`).
 
 ### Session, Learning, and Typo Helpers (`engine/session.js`)

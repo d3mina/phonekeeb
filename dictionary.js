@@ -15,7 +15,14 @@ import {
   PersonalModel, SENT_START, MAX_IMPORT_BYTES, SUSPECT_MAX_COUNT,
   isValidWord, matchKey, validatePersonalStore,
   createTypoLexicon, findTypoSuspects,
+  loadMiniLM, vocabChecksum,
 } from './engine/index.js';
+import {
+  MAX_LM_IMPORT_BYTES,
+  listPersonalLmMeta,
+  validateAndSavePersonalLm,
+  clearPersonalLms,
+} from './personal-lm-store.js';
 import { WORDS as WORDS_EN } from './engine/data/words-en.js';
 import { WORDS as WORDS_CS } from './engine/data/words-cs.js';
 import { WORDS_EXT as WORDS_EXT_EN } from './engine/data/words-ext-en.js';
@@ -70,12 +77,12 @@ function act(message, fn) {
   expandedId = null;
   save();
   render();
-  showToast(message);
+  showToast(message, true);
 }
 
-function showToast(message) {
+function showToast(message, withUndo = false) {
   $('toastMsg').textContent = message;
-  $('toastUndo').hidden = !undoData;
+  $('toastUndo').hidden = !withUndo || !undoData;
   $('toast').hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { $('toast').hidden = true; }, 6000);
@@ -206,11 +213,16 @@ function render() {
   if (!$('dataPanel').hidden) renderSize();
 }
 
+let lmMeta = { en: null, cs: null };
+
 function renderStats() {
   const s = model.stats();
   const parts = [`${s.words} words`, `${s.pairs} pairs`, `${s.triples} triples`];
   if (s.pinned) parts.push(`${s.pinned} pinned`);
   if (s.blocked) parts.push(`${s.blocked} blocked`);
+  if (lmMeta.en && lmMeta.cs) parts.push('lm:personal');
+  else if (lmMeta.en) parts.push('lm:personal(en)');
+  else if (lmMeta.cs) parts.push('lm:personal(cs)');
   $('stats').textContent = parts.join(' · ');
 }
 
@@ -513,6 +525,25 @@ function renderSize() {
   const s = model.stats();
   const kb = (new Blob([JSON.stringify(model)]).size / 1024).toFixed(1);
   $('size').textContent = `${kb} KB · ${s.tokens} words learned in total · ${s.events} in history`;
+  renderLmStatus();
+}
+
+function fmtLmSlot(label, meta) {
+  if (!meta) return `${label} stock`;
+  const mb = (meta.byteLength / (1024 * 1024)).toFixed(2);
+  return `${label} personal (${mb} MiB)`;
+}
+
+function renderLmStatus() {
+  const elStatus = $('lmStatus');
+  if (!elStatus) return;
+  elStatus.textContent = `${fmtLmSlot('EN', lmMeta.en)} · ${fmtLmSlot('CS', lmMeta.cs)}`;
+}
+
+async function refreshLmMeta() {
+  lmMeta = await listPersonalLmMeta();
+  renderStats();
+  renderLmStatus();
 }
 
 $('copyJson').addEventListener('click', async () => {
@@ -560,6 +591,41 @@ $('clearLog').addEventListener('click', () => act('History cleared', () => model
 $('forgetAll').addEventListener('click',
   () => act('Everything forgotten', () => { model = new PersonalModel(null); }));
 
+async function handleLmImport(e, lang) {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  if (file.size > MAX_LM_IMPORT_BYTES) {
+    showToast(`File is too large (max ${MAX_LM_IMPORT_BYTES / (1024 * 1024)} MB)`);
+    return;
+  }
+  try {
+    const buf = await file.arrayBuffer();
+    await validateAndSavePersonalLm(lang, buf, {
+      coreWords: lang === 'en' ? WORDS_EN : WORDS_CS,
+      extWords: lang === 'en' ? WORDS_EXT_EN : WORDS_EXT_CS,
+      loadMiniLM,
+      vocabChecksum,
+    });
+    await refreshLmMeta();
+    showToast(`Loaded personal ${lang.toUpperCase()} neural LM`);
+  } catch (err) {
+    showToast(`Invalid ${lang.toUpperCase()} neural LM: ${err.message}`);
+  }
+}
+
+$('importLmEn')?.addEventListener('change', (e) => handleLmImport(e, 'en'));
+$('importLmCs')?.addEventListener('change', (e) => handleLmImport(e, 'cs'));
+$('resetLm')?.addEventListener('click', async () => {
+  try {
+    await clearPersonalLms();
+    await refreshLmMeta();
+    showToast('Reset neural models to stock');
+  } catch (err) {
+    showToast(`Reset failed: ${err.message}`);
+  }
+});
+
 $('rawLoad').addEventListener('click', () => {
   $('raw').value = JSON.stringify(model, null, 1);
   $('rawMsg').textContent = '';
@@ -593,3 +659,4 @@ $('search').addEventListener('input', (e) => {
 });
 
 render();
+refreshLmMeta();
