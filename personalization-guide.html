@@ -1,0 +1,1133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Personalizing the Phonekeeb Prediction Engine: End-to-End Guide</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@500;600;700&family=Source+Sans+3:wght@400;600;700&family=Spline+Sans+Mono:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --bg: #f4f6f9;
+    --card: #ffffff;
+    --card-alt: #f8fafc;
+    --ink: #1a212c;
+    --muted: #576273;
+    --line: #dfe4eb;
+    --accent: #2b5fe3;
+    --accent-soft: #eef3fe;
+    --link: #2154cf;
+    --chip-bg: #eef1f6;
+    --ok-ink: #166534;
+    --ok-bg: #ecfdf3;
+    --ok-line: #bbf7d0;
+    --warn-ink: #815409;
+    --warn-bg: #faf1df;
+    --warn-line: #e8d5a8;
+    --code-bg: #161b22;
+    --code-ink: #e6edf3;
+    --code-muted: #8b949e;
+    --kbd-bg: #eef1f6;
+    --kbd-line: #cfd6e0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #111419;
+      --card: #181d24;
+      --card-alt: #1d232c;
+      --ink: #e7eaf0;
+      --muted: #98a2b1;
+      --line: #2a313b;
+      --accent: #5c86f5;
+      --accent-soft: #1c2538;
+      --link: #93b0ff;
+      --chip-bg: #232a33;
+      --ok-ink: #86efac;
+      --ok-bg: #12261b;
+      --ok-line: #224c35;
+      --warn-ink: #e3b76c;
+      --warn-bg: #251e0f;
+      --warn-line: #4a3d1e;
+      --code-bg: #0d1117;
+      --code-ink: #e6edf3;
+      --code-muted: #8b949e;
+      --kbd-bg: #252c36;
+      --kbd-line: #3a4352;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #111419;
+    --card: #181d24;
+    --card-alt: #1d232c;
+    --ink: #e7eaf0;
+    --muted: #98a2b1;
+    --line: #2a313b;
+    --accent: #5c86f5;
+    --accent-soft: #1c2538;
+    --link: #93b0ff;
+    --chip-bg: #232a33;
+    --ok-ink: #86efac;
+    --ok-bg: #12261b;
+    --ok-line: #224c35;
+    --warn-ink: #e3b76c;
+    --warn-bg: #251e0f;
+    --warn-line: #4a3d1e;
+    --code-bg: #0d1117;
+    --code-ink: #e6edf3;
+    --code-muted: #8b949e;
+    --kbd-bg: #252c36;
+    --kbd-line: #3a4352;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Source Sans 3", "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 1.03rem;
+    line-height: 1.6;
+    margin: 0;
+  }
+
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--line);
+  }
+  .topbar-inner {
+    max-width: 54rem;
+    margin: 0 auto;
+    padding: .55rem 1.25rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .8rem;
+  }
+  .toc-nav {
+    display: flex;
+    gap: .35rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: .15rem 0;
+  }
+  .toc-nav::-webkit-scrollbar { display: none; }
+  .toc-nav a {
+    font-family: "Spline Sans Mono", monospace;
+    font-size: .74rem;
+    color: var(--muted);
+    text-decoration: none;
+    padding: .28rem .58rem;
+    border-radius: 999px;
+    white-space: nowrap;
+    transition: background .15s, color .15s;
+  }
+  .toc-nav a:hover {
+    background: var(--chip-bg);
+    color: var(--ink);
+  }
+  .theme-btn {
+    flex-shrink: 0;
+    background: var(--card);
+    color: var(--muted);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: .3rem .65rem;
+    font-family: "Spline Sans Mono", monospace;
+    font-size: .74rem;
+    cursor: pointer;
+  }
+  .theme-btn:hover { color: var(--ink); border-color: var(--accent); }
+
+  .wrap {
+    max-width: 54rem;
+    margin: 0 auto;
+    padding: 2.2rem 1.25rem 4.5rem;
+  }
+  .eyebrow {
+    font-family: "Spline Sans Mono", "SFMono-Regular", Consolas, monospace;
+    font-size: .74rem;
+    letter-spacing: .14em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin: 0 0 .55rem;
+  }
+  h1 {
+    font-family: "Schibsted Grotesk", "Segoe UI", system-ui, sans-serif;
+    font-size: clamp(1.95rem, 5.2vw, 2.7rem);
+    font-weight: 700;
+    letter-spacing: -.02em;
+    line-height: 1.08;
+    text-wrap: balance;
+    margin: 0 0 .75rem;
+  }
+  .dek {
+    font-size: 1.12rem;
+    color: var(--muted);
+    max-width: 44em;
+    margin: 0 0 1.6rem;
+  }
+  h2 {
+    font-family: "Schibsted Grotesk", "Segoe UI", system-ui, sans-serif;
+    font-size: 1.42rem;
+    font-weight: 700;
+    letter-spacing: -.015em;
+    margin: 3rem 0 .85rem;
+    padding-top: .5rem;
+    border-top: 1px solid var(--line);
+    display: flex;
+    align-items: baseline;
+    gap: .6rem;
+    scroll-margin-top: 3.6rem;
+  }
+  h2 .step-num {
+    font-family: "Spline Sans Mono", monospace;
+    font-size: .78rem;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-soft);
+    padding: .18rem .52rem;
+    border-radius: 999px;
+    letter-spacing: .04em;
+    flex-shrink: 0;
+  }
+  h3 {
+    font-family: "Schibsted Grotesk", "Segoe UI", system-ui, sans-serif;
+    font-size: 1.08rem;
+    font-weight: 700;
+    margin: 1.55rem 0 .5rem;
+  }
+  p { margin: .65rem 0; max-width: 72ch; }
+  ul, ol { margin: .6rem 0 .9rem; padding-left: 1.35rem; max-width: 72ch; }
+  li { margin: .38rem 0; }
+  a { color: var(--link); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  a:hover { text-decoration-thickness: 2px; }
+  code {
+    font-family: "Spline Sans Mono", "SFMono-Regular", Consolas, monospace;
+    font-size: .86em;
+    background: var(--chip-bg);
+    padding: .12em .38em;
+    border-radius: 5px;
+  }
+  kbd {
+    font-family: "Spline Sans Mono", monospace;
+    font-size: .78em;
+    background: var(--kbd-bg);
+    border: 1px solid var(--kbd-line);
+    border-bottom-width: 2px;
+    border-radius: 5px;
+    padding: .08em .4em;
+    white-space: nowrap;
+  }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 1.15rem 1.3rem;
+    margin: 1.15rem 0;
+  }
+  .card h3:first-child, .card p:first-child { margin-top: 0; }
+  .card p:last-child, .card ul:last-child { margin-bottom: 0; }
+
+  .callout {
+    border-radius: 11px;
+    padding: .95rem 1.15rem;
+    margin: 1.15rem 0;
+    border: 1px solid var(--line);
+    background: var(--card);
+  }
+  .callout-title {
+    font-family: "Schibsted Grotesk", sans-serif;
+    font-weight: 700;
+    font-size: .95rem;
+    margin: 0 0 .35rem;
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+  }
+  .callout p { margin: .3rem 0; font-size: .96rem; }
+  .callout.ok {
+    background: var(--ok-bg);
+    border-color: var(--ok-line);
+  }
+  .callout.ok .callout-title { color: var(--ok-ink); }
+  .callout.warn {
+    background: var(--warn-bg);
+    border-color: var(--warn-line);
+  }
+  .callout.warn .callout-title { color: var(--warn-ink); }
+
+  /* Pipeline diagram */
+  .pipeline {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: .65rem;
+    margin: 1.4rem 0;
+  }
+  .pipe-step {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    padding: .85rem .95rem;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: .25rem;
+  }
+  .pipe-badge {
+    font-family: "Spline Sans Mono", monospace;
+    font-size: .68rem;
+    text-transform: uppercase;
+    letter-spacing: .08em;
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .pipe-title {
+    font-family: "Schibsted Grotesk", sans-serif;
+    font-weight: 700;
+    font-size: .94rem;
+    line-height: 1.25;
+  }
+  .pipe-sub {
+    font-size: .82rem;
+    color: var(--muted);
+    line-height: 1.38;
+  }
+  .pipe-out {
+    margin-top: auto;
+    padding-top: .45rem;
+    font-family: "Spline Sans Mono", monospace;
+    font-size: .73rem;
+    color: var(--link);
+  }
+
+  /* Grid cards */
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: .85rem;
+    margin: 1rem 0;
+  }
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: .8rem;
+    margin: 1rem 0;
+  }
+  .mini-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    padding: 1rem 1.1rem;
+  }
+  .mini-card h4 {
+    font-family: "Schibsted Grotesk", sans-serif;
+    font-size: 1rem;
+    font-weight: 700;
+    margin: 0 0 .35rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+  }
+  .pill {
+    font-family: "Spline Sans Mono", monospace;
+    font-size: .7rem;
+    font-weight: 500;
+    padding: .15rem .48rem;
+    border-radius: 999px;
+    background: var(--chip-bg);
+    color: var(--muted);
+  }
+  .pill.accent { background: var(--accent-soft); color: var(--accent); }
+  .pill.ok { background: var(--ok-bg); color: var(--ok-ink); }
+  .pill.warn { background: var(--warn-bg); color: var(--warn-ink); }
+  .mini-card p { font-size: .93rem; margin: .35rem 0 0; color: var(--ink); }
+  .mini-card .meta {
+    font-family: "Spline Sans Mono", monospace;
+    font-size: .76rem;
+    color: var(--muted);
+    margin-top: .55rem;
+  }
+
+  /* Code blocks */
+  .code-wrap {
+    position: relative;
+    margin: .85rem 0 1.15rem;
+  }
+  pre {
+    background: var(--code-bg);
+    color: var(--code-ink);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: .95rem 1.1rem;
+    overflow-x: auto;
+    font-family: "Spline Sans Mono", "SFMono-Regular", Consolas, monospace;
+    font-size: .83rem;
+    line-height: 1.52;
+    margin: 0;
+  }
+  pre code {
+    background: none;
+    padding: 0;
+    font-size: inherit;
+    color: inherit;
+  }
+  .copy-btn {
+    position: absolute;
+    top: .5rem;
+    right: .5rem;
+    background: rgba(255,255,255,.08);
+    color: #c9d1d9;
+    border: 1px solid rgba(255,255,255,.15);
+    border-radius: 6px;
+    padding: .22rem .55rem;
+    font-family: "Spline Sans Mono", monospace;
+    font-size: .7rem;
+    cursor: pointer;
+  }
+  .copy-btn:hover { background: rgba(255,255,255,.16); color: #fff; }
+
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto;
+    margin: 1rem 0 1.25rem;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--card);
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: .92rem;
+  }
+  th, td {
+    text-align: left;
+    padding: .62rem .85rem;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+  th {
+    font-family: "Schibsted Grotesk", sans-serif;
+    font-weight: 600;
+    font-size: .84rem;
+    color: var(--muted);
+    background: var(--card-alt);
+    white-space: nowrap;
+  }
+  tr:last-child td { border-bottom: none; }
+  td.num, th.num {
+    text-align: right;
+    font-family: "Spline Sans Mono", monospace;
+    font-size: .84rem;
+    white-space: nowrap;
+  }
+  tr.highlight td {
+    background: var(--accent-soft);
+    font-weight: 600;
+  }
+
+  /* Stat strip */
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: .7rem;
+    margin: 1.1rem 0;
+  }
+  .stat {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    padding: .85rem 1rem;
+  }
+  .stat-val {
+    font-family: "Schibsted Grotesk", sans-serif;
+    font-size: 1.5rem;
+    font-weight: 700;
+    color: var(--accent);
+    line-height: 1.15;
+  }
+  .stat-label {
+    font-size: .83rem;
+    color: var(--muted);
+    margin-top: .25rem;
+  }
+
+  footer {
+    margin-top: 3.5rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--line);
+    font-size: .86rem;
+    color: var(--muted);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: .5rem;
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <nav class="toc-nav" aria-label="Guide sections">
+      <a href="#overview">Overview</a>
+      <a href="#stage-1">1. Data Sources</a>
+      <a href="#stage-2">2. Exporters</a>
+      <a href="#stage-3">3. PII Cleanup</a>
+      <a href="#stage-4">4. Typos &amp; Review</a>
+      <a href="#stage-5">5. Model &amp; Neural LMs</a>
+      <a href="#stage-6">6. Browser Import</a>
+      <a href="#benchmark">Results</a>
+      <a href="#references">References</a>
+    </nav>
+    <button class="theme-btn" id="themeToggle" type="button" aria-label="Toggle color theme">Theme</button>
+  </div>
+</header>
+
+<main class="wrap">
+  <p class="eyebrow">Phonekeeb · Personalization Playbook</p>
+  <h1>Personalizing the Phonekeeb Prediction Engine</h1>
+  <p class="dek">
+    A complete, privacy-first, 100% offline guide to turning your own chat exports (Signal, Discord, Claude, ChatGPT) into a personalized n-gram dictionary and two fine-tuned neural language models for <a href="https://github.com/urza/phonekeeb">phonekeeb</a>.
+  </p>
+
+  <section id="overview">
+    <div class="callout ok">
+      <div class="callout-title">Privacy-First &amp; Zero-Cloud Architecture</div>
+      <p>
+        Every tool in this pipeline is a self-contained <strong>.NET 11 single-file C# app</strong> with <strong>zero NuGet packages</strong>, <strong>zero Python or GPU requirements</strong>, and <strong>zero network calls</strong>. Your chat archives never leave your machine, stdout logs only aggregate numbers (never words or message snippets), and the final models live strictly inside your browser's <code>localStorage</code> and <code>IndexedDB</code>.
+      </p>
+    </div>
+
+    <h3>End-to-End Pipeline</h3>
+    <div class="pipeline" role="list">
+      <div class="pipe-step" role="listitem">
+        <span class="pipe-badge">Stage 1</span>
+        <span class="pipe-title">Export Archives</span>
+        <span class="pipe-sub">Download native exports from Signal, Discord, Claude &amp; ChatGPT.</span>
+        <span class="pipe-out">raw JSON / JSONL</span>
+      </div>
+      <div class="pipe-step" role="listitem">
+        <span class="pipe-badge">Stage 2</span>
+        <span class="pipe-title">Extract Self-Only</span>
+        <span class="pipe-sub">4 single-file .NET 11 exporters keep only <em>your</em> messages.</span>
+        <span class="pipe-out">{"ts","src","text"}</span>
+      </div>
+      <div class="pipe-step" role="listitem">
+        <span class="pipe-badge">Stage 3</span>
+        <span class="pipe-title">PII &amp; URL Scrub</span>
+        <span class="pipe-sub">Strip URLs, secrets, phone numbers, IBANs, paths &amp; code blocks.</span>
+        <span class="pipe-out">scrubbed *.jsonl</span>
+      </div>
+      <div class="pipe-step" role="listitem">
+        <span class="pipe-badge">Stage 4</span>
+        <span class="pipe-title">Typos &amp; HTML Review</span>
+        <span class="pipe-sub">Restore diacritics, filter slips, review OOV words in browser.</span>
+        <span class="pipe-out">cleaned + approved</span>
+      </div>
+      <div class="pipe-step" role="listitem">
+        <span class="pipe-badge">Stage 5</span>
+        <span class="pipe-title">Build Models</span>
+        <span class="pipe-sub">Seed PersonalModel v2 &amp; fine-tune EN + CS StripedLM heads.</span>
+        <span class="pipe-out">.json + 2× .bin</span>
+      </div>
+      <div class="pipe-step" role="listitem">
+        <span class="pipe-badge">Stage 6</span>
+        <span class="pipe-title">Import &amp; Type</span>
+        <span class="pipe-sub">Load into <code>dictionary.html</code> and test in <code>qwerty.html</code>.</span>
+        <span class="pipe-out">localStorage + IDB</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Prerequisites</h3>
+      <ul>
+        <li><strong>.NET 11 SDK</strong> (<code>dotnet 11.0+</code>): required to run <a href="https://learn.microsoft.com/en-us/dotnet/core/sdk/file-based-apps">.NET file-based apps</a> directly via <code>dotnet run file.cs</code> or <code>dotnet file.cs</code>. <em>(Optional: Visual Studio "Desktop development with C++" workload on Windows if you also want to compile Native AOT <code>.exe</code> binaries.)</em></li>
+        <li><strong>A clone of phonekeeb</strong>: all tools live in <a href="https://github.com/urza/phonekeeb"><code>urza/phonekeeb</code></a> under <code>tools/personal-sources-exports/</code>, <code>tools/personal-typos/</code>, and <code>tools/personal-build/</code>.</li>
+        <li><strong>A private working directory outside any Git repository</strong> (for example <code>D:\personal-corpus\</code> or <code>~/personal-corpus/</code>) so your chat archives and intermediate files can never accidentally be committed or pushed.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ==================== STAGE 1 ==================== -->
+  <h2 id="stage-1"><span class="step-num">STAGE 1</span> Gathering Your Personal Data</h2>
+  <p>
+    A good keyboard model should reflect <strong>how you actually write</strong>: your slang, recurring phrases, technical terms, bilingual code-switching (for example English + Czech), and informal punctuation. Mixing casual messaging apps with AI chat prompts gives broad coverage, while keeping track of the source lets later stages down-weight AI prompts relative to natural human chat.
+  </p>
+
+  <div class="grid-2">
+    <div class="mini-card">
+      <h4>Signal <span class="pill ok">Native Export</span></h4>
+      <p>
+        In Signal: <strong>Settings → Chats → Export chat history</strong>. Produces an <strong>unencrypted</strong> folder containing <code>metadata.json</code> (<code>{"version": 1}</code>), <code>main.jsonl</code> (a relational stream serialized from <code>libsignal</code>'s <code>Backup.proto</code>), and an optional <code>files/</code> folder.
+      </p>
+      <div class="meta">Output label: <code>src: "signal"</code> · kind: <code>chat</code> (weight 1.0)</div>
+    </div>
+
+    <div class="mini-card">
+      <h4>Discord <span class="pill accent">DiscordChatExporter</span></h4>
+      <p>
+        Export your DM channels or servers using <a href="https://github.com/Tyrrrz/DiscordChatExporter">DiscordChatExporter</a> (tested with <strong>v2.48.0</strong>) to a <strong>single JSON file without attachments</strong>.
+      </p>
+      <div class="meta">Output label: <code>src: "discord"</code> · kind: <code>chat</code> (weight 1.0)</div>
+    </div>
+
+    <div class="mini-card">
+      <h4>Claude <span class="pill">Data Request</span></h4>
+      <p>
+        In Claude: <strong>Settings → Privacy → Export Data</strong>. Unzip the emailed archive and locate <code>conversations.json</code>.
+      </p>
+      <div class="meta">Output label: <code>src: "claude"</code> · kind: <code>ai</code> (weight 0.5)</div>
+    </div>
+
+    <div class="mini-card">
+      <h4>ChatGPT <span class="pill">Data Request</span></h4>
+      <p>
+        In ChatGPT: <strong>Settings → Data Controls → Export Data</strong>. Unzip the takeout folder containing <code>conversations.json</code> or sharded <code>conversations-000.json</code> … <code>conversations-NNN.json</code>.
+      </p>
+      <div class="meta">Output label: <code>src: "gpt"</code> · kind: <code>ai</code> (weight 0.5)</div>
+    </div>
+  </div>
+
+  <div class="callout warn">
+    <div class="callout-title">Handle Raw Exports Like Passwords</div>
+    <p>
+      Signal's native export and AI takeouts are unencrypted plaintext. Keep them in a local private folder outside your Git repos, never upload them to web tools, and delete the raw exports once your cleaned models are built.
+    </p>
+  </div>
+
+  <h3>The Unified Intermediate Format</h3>
+  <p>
+    Every exporter converts its source's nested schema into the exact same compact, UTF-8 JSON Lines (<code>.jsonl</code>) format, with one self-authored message per line and Czech diacritics and emojis preserved unescaped:
+  </p>
+  <div class="code-wrap">
+    <button class="copy-btn" type="button">Copy</button>
+    <pre><code>{"ts":1731000000,"src":"signal","text":"uz jdu domu, koupim kure"}
+{"ts":1731004200,"src":"claude","text":"can we split engine out of main.js?"}</code></pre>
+  </div>
+  <p>
+    Keeping <code>ts</code> (Unix epoch seconds) is crucial: Phase 2 uses timestamps for <strong>recency weighting</strong> (540-day half-life) and strict <strong>chronological 90/10 held-out evaluation</strong>. Keeping <code>src</code> lets the pipeline weight natural chat at <code>1.0</code> and AI prompts at <code>0.5</code>.
+  </p>
+
+  <!-- ==================== STAGE 2 ==================== -->
+  <h2 id="stage-2"><span class="step-num">STAGE 2</span> Exporting Only Your Side (.NET 11 File-Based Apps)</h2>
+  <p>
+    All four exporters live in <code>tools/personal-sources-exports/</code>. Each is a single <code>.cs</code> file using reflection-free <code>JsonDocument</code> + <code>Utf8JsonWriter</code> with zero external packages. You can run any of them directly with <code>dotnet run</code> or compile them to standalone Windows Native AOT executables with <code>dotnet publish &lt;file&gt;.cs -r win-x64</code>.
+  </p>
+
+  <div class="card">
+    <h3>2.1 Signal: <code>signal-exporter/signal-export.cs</code></h3>
+    <p>
+      Parses <code>main.jsonl</code>'s relational <code>recipient</code>, <code>chat</code>, and <code>chatItem</code> records, identifies your <code>self</code> recipient and outgoing direction so <strong>other participants' messages are never exported</strong>, and opens an interactive chat picker where you choose which conversations to include.
+    </p>
+    <div class="code-wrap">
+      <button class="copy-btn" type="button">Copy</button>
+      <pre><code>cd tools/personal-sources-exports/signal-exporter
+dotnet run signal-export.cs -- "D:\private\signal-export-folder" -o "D:\private\exports"</code></pre>
+    </div>
+    <p>
+      Interactive commands: type <code>1</code> or <code>1,3,5</code> to export specific chats (individually or combined), <code>/name</code> to filter by contact/group/number, <code>all</code> to reset the filter, or <code>q</code> to quit.
+    </p>
+  </div>
+
+  <div class="card">
+    <h3>2.2 Discord: <code>discord-exporter/discord-export.cs</code></h3>
+    <p>
+      DiscordChatExporter v2.48.0 JSON does not store an explicit <code>isMe</code> flag. For 1-on-1 DMs (<code>DirectTextChat</code>), Discord sets <code>channel.name</code> to the <em>other</em> person's name, so the exporter automatically highlights the remaining author as <code>[likely you]</code> and lets you confirm with <kbd>Enter</kbd> (or pick from a table with message counts and samples). It keeps only real <code>Default</code> and <code>Reply</code> text messages, dropping synthetic system messages like <em>"Started a call..."</em> or <em>"Pinned a message."</em>
+    </p>
+    <div class="code-wrap">
+      <button class="copy-btn" type="button">Copy</button>
+      <pre><code>cd tools/personal-sources-exports/discord-exporter
+dotnet run discord-export.cs -- "D:\private\Direct Messages - friend [123456].json" -o "D:\private\exports\discord.jsonl"</code></pre>
+    </div>
+    <p>Pass <code>--author &lt;username|id&gt;</code> to skip the interactive prompt when scripting multiple exports.</p>
+  </div>
+
+  <div class="card">
+    <h3>2.3 Claude: <code>claude-exporter/claude-export.cs</code></h3>
+    <p>
+      Reads <code>conversations.json</code> and keeps only <code>human</code> text turns, skipping assistant replies, <code>injected_prompt_block</code> system injections, and image/document/tool-only turns.
+    </p>
+    <div class="code-wrap">
+      <button class="copy-btn" type="button">Copy</button>
+      <pre><code>cd tools/personal-sources-exports/claude-exporter
+dotnet run claude-export.cs -- "D:\private\claude-takeout\conversations.json" -o "D:\private\exports\claude.jsonl"</code></pre>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>2.4 ChatGPT: <code>chatgpt-exporter/chatgpt-export.cs</code></h3>
+    <p>
+      Point it at the extracted ChatGPT takeout folder. It automatically discovers <code>conversations.json</code> or sharded <code>conversations-000.json</code> … <code>conversations-NNN.json</code> in numeric order and deduplicates by message ID. It walks each conversation's <code>mapping</code> tree backward from <code>current_node</code> so abandoned edited drafts aren't duplicated (pass <code>--all-branches</code> to include them), skips hidden system prompts and custom instructions, and emits <code>src: "gpt"</code>.
+    </p>
+    <div class="code-wrap">
+      <button class="copy-btn" type="button">Copy</button>
+      <pre><code>cd tools/personal-sources-exports/chatgpt-exporter
+dotnet run chatgpt-export.cs -- "D:\private\chatgpt-takeout" -o "D:\private\exports\gpt.jsonl"</code></pre>
+    </div>
+  </div>
+
+  <!-- ==================== STAGE 3 ==================== -->
+  <h2 id="stage-3"><span class="step-num">STAGE 3</span> First Cleanup: URLs, PII, Secrets &amp; Code Blocks</h2>
+  <p>
+    Before any language modeling, scrub sensitive strings and high-entropy junk out of your exported <code>.jsonl</code> files. For n-grams, hashes and UUIDs pollute the 20,000-word vocabulary cap; for neural models, leaving emails, phone numbers, IBANs, or API keys in training data risks memorizing and autocompleting verbatim secrets.
+  </p>
+  <p>
+    <code>tools/personal-sources-exports/jsonl-cleaner/jsonl-clean.cs</code> cleans your exported <code>.jsonl</code> files <strong>in place</strong> using compiled <code>[GeneratedRegex]</code> patterns:
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Category</th>
+          <th>What gets stripped</th>
+          <th>What is deliberately preserved</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Invisible Unicode</strong></td>
+          <td>ZWSP (<code>U+200B</code>), ZWNJ, BOM, soft hyphens, BiDi marks, stray ZWJ</td>
+          <td>Multi-codepoint emoji ZWJ &amp; VS16 sequences (e.g., <code>👨‍👩‍👧‍👦</code>, <code>❤️</code>)</td>
+        </tr>
+        <tr>
+          <td><strong>URLs &amp; links</strong></td>
+          <td><code>https://</code>, <code>http://</code>, <code>ftp://</code>, <code>mailto:</code>, <code>www.</code>, bare domains</td>
+          <td>Link text inside Markdown <code>[label](url)</code>; plain filenames like <code>main.js</code></td>
+        </tr>
+        <tr>
+          <td><strong>Code blocks</strong></td>
+          <td>Fenced <code>```...```</code> blocks (plus inline <code>`code`</code> with <code>-c</code>)</td>
+          <td>Natural prose around the code</td>
+        </tr>
+        <tr>
+          <td><strong>Emails &amp; phones</strong></td>
+          <td><code>name@domain.tld</code>, international (<code>+420 ...</code>), 9-digit grouped numbers</td>
+          <td>Normal short numbers in prose</td>
+        </tr>
+        <tr>
+          <td><strong>Banking &amp; network</strong></td>
+          <td>IBANs, Czech account numbers (<code>123456-1234567890/0100</code>), IPv4 addresses</td>
+          <td>Numeric dates like <code>12/05/2026</code></td>
+        </tr>
+        <tr>
+          <td><strong>Secrets &amp; paths</strong></td>
+          <td>JWTs, API keys (<code>sk-</code>, <code>ghp_</code>, <code>AIza</code>, <code>AKIA</code>...), UUIDs, 16+ hex hashes, Windows/UNC/Unix paths</td>
+          <td>Plain filenames (<code>main.js</code>, <code>README.md</code>)</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>Always preview with <code>--dry-run</code> first to inspect stats and sample diffs before modifying files in place:</p>
+  <div class="code-wrap">
+    <button class="copy-btn" type="button">Copy</button>
+    <pre><code>cd tools/personal-sources-exports/jsonl-cleaner
+dotnet run jsonl-clean.cs -- "D:\private\exports" --dry-run
+dotnet run jsonl-clean.cs -- "D:\private\exports"</code></pre>
+  </div>
+
+  <!-- ==================== STAGE 4 ==================== -->
+  <h2 id="stage-4"><span class="step-num">STAGE 4</span> Standardization, Typo Filtering &amp; Interactive HTML Review</h2>
+  <p>
+    Raw chat messages are full of one-off typos, missing Czech diacritics (<em>"uz jdu domu"</em>), apostrophe-less English contractions (<em>"dont"</em>), and real custom words (names, slang, project jargon) that aren't in the stock 475,000-word dictionary. If you train directly on raw text, your keyboard will start suggesting your own typos!
+  </p>
+  <p>
+    <code>tools/personal-typos/</code> solves this in a two-step <strong>analyze → human review → apply</strong> workflow. The folder is completely self-contained (it ships with bundled copies of the 6 EN/CS vocabulary and bigram tables in <code>data/</code>):
+  </p>
+
+  <ol>
+    <li>Copy the entire <code>tools/personal-typos/</code> folder to a private directory outside the repository.</li>
+    <li>Drop your cleaned <code>.jsonl</code> exports (<code>signal.jsonl</code>, <code>discord.jsonl</code>, <code>claude.jsonl</code>, <code>gpt.jsonl</code>) directly next to <code>personal-typos.cs</code>.</li>
+    <li>Run <code>analyze</code> (auto-discovers all <code>*.jsonl</code> files next to the script):</li>
+  </ol>
+
+  <div class="code-wrap">
+    <button class="copy-btn" type="button">Copy</button>
+    <pre><code>dotnet personal-typos.cs analyze</code></pre>
+  </div>
+
+  <h3>What <code>analyze</code> Does Automatically</h3>
+  <ul>
+    <li><strong>Self-correction folding (<code>*word</code> / <code>word*</code>):</strong> If you follow a message within 45 seconds in the same <code>src</code> with a 1 to 2 word correction like <code>*awkward</code> within 1 to 2 edits of a word in your previous message, it repairs the previous message in place and drops the correction line.</li>
+    <li><strong>Technical token removal with segment breaks:</strong> Strips remaining code spans, <code>camelCase</code>, <code>snake_case</code>, CLI <code>--flags</code>, and hex/digit tokens, inserting a <strong>segment break</strong> at every gap so two words that were separated by a URL or code block never form a false bigram.</li>
+    <li><strong>Contraction &amp; Czech diacritic restoration:</strong> Restores apostrophe-less English contractions (<code>dont</code> → <code>don't</code>), recognizes colloquial Czech (<code>CS_COLLOQ</code>) and <code>-li</code> clitics, restores unambiguous stripped Czech (<code>uz</code> → <code>už</code>, <code>nevim</code> → <code>nevím</code>), and disambiguates ASCII Czech homographs (<code>ze</code>/<code>že</code>, <code>domu</code>/<code>domů</code>, <code>mam</code>/<code>mám</code>) using segment-level Viterbi scoring over Czech bigrams.</li>
+    <li><strong>Three-bucket OOV partitioning:</strong> Every remaining out-of-vocabulary (OOV) word is sorted into:
+      <ol>
+        <li><strong>Auto-dropped rare slips</strong> (omitted from review): words appearing fewer than <code>5</code> times or on fewer than <code>3</code> distinct UTC days, plus low-count (<code>&lt; 15</code>) 1-edit, adjacent-swap, or QWERTY-neighbor slips dominated <code>&gt;= 20×</code> by a known word you type often.</li>
+        <li><strong><code>KEEP</code> candidates</strong> in <code>review-words.tsv</code>: recurring OOV words (<code>count &gt;= 5</code>, <code>days &gt;= 3</code>) that look like genuine personal vocabulary (names, slang, domain terms).</li>
+        <li><strong><code>DROP</code> candidates</strong> in <code>review-words.tsv</code>: recurring words flagged as <code>LIKELY_TYPO:&lt;target&gt;</code> (<code>&gt;= 15×</code> dominated by a close known word) so you can confirm dropping them or remap them.</li>
+      </ol>
+    </li>
+  </ul>
+
+  <h3>Reviewing Unknown Words in the Two Offline HTML Viewers</h3>
+  <p>
+    <code>analyze</code> writes both <code>./personal-work/review-words.tsv</code> and <code>./personal-work/review-words.data.js</code> so the two bundled HTML viewers preload your list automatically when double-clicked via <code>file://</code> (no server needed). Both share draft edits in <code>localStorage</code> and let you decide one of three actions for every unknown word:
+  </p>
+
+  <div class="grid-3">
+    <div class="mini-card">
+      <h4><span class="pill ok">KEEP</span></h4>
+      <p>Keep the word in your messages and export it to <code>approved-words.json</code> so Phase 2 pins it into your personal dictionary with exact casing.</p>
+    </div>
+    <div class="mini-card">
+      <h4><span class="pill warn">DROP</span></h4>
+      <p>Remove every occurrence of the typo and insert a clean segment break so surrounding words never form a false bigram across the gap.</p>
+    </div>
+    <div class="mini-card">
+      <h4><span class="pill accent">MAP:&lt;target&gt;</span></h4>
+      <p>Replace the recurring typo inline with the intended word (e.g., <code>MAP:awkward</code>) <strong>without</strong> breaking the surrounding n-gram context.</p>
+    </div>
+  </div>
+
+  <div class="grid-2">
+    <div class="mini-card">
+      <h4><code>review-table.html</code> <span class="pill">Spreadsheet View</span></h4>
+      <p>
+        High-density table showing 35 to 45 words per screen with context snippets, source counts, and typo hints. Filter by <code>KEEP</code>, <code>DROP</code>, <code>MAP</code>, <code>Edited</code>, <code>Near/Typo</code>, or <code>AI-Only</code>; search with <kbd>/</kbd>; navigate with <kbd>↑</kbd>/<kbd>↓</kbd>/<kbd>Space</kbd>; decide with <kbd>K</kbd>/<kbd>1</kbd> (KEEP), <kbd>D</kbd>/<kbd>2</kbd> (DROP), <kbd>M</kbd>/<kbd>3</kbd> (MAP), <kbd>Q</kbd> (quick-map to hint); save with <kbd>Ctrl+S</kbd>.
+      </p>
+    </div>
+    <div class="mini-card">
+      <h4><code>review-cards.html</code> <span class="pill accent">Rapid Card Triage</span></h4>
+      <p>
+        Single-item "whiz mode" built for rapid keyboard triage with directional flash pulses, recent-history breadcrumbs, and instant undo. Press <kbd>Space</kbd>/<kbd>→</kbd> to accept current &amp; advance, <kbd>K</kbd>/<kbd>1</kbd> KEEP, <kbd>D</kbd>/<kbd>2</kbd> DROP, <kbd>Q</kbd> quick-MAP, <kbd>M</kbd>/<kbd>3</kbd> custom MAP, <kbd>Z</kbd> undo, <kbd>←</kbd> back, and <kbd>Ctrl+S</kbd> to save.
+      </p>
+    </div>
+  </div>
+
+  <h3>Applying Your Decisions</h3>
+  <p>
+    Overwrite <code>./personal-work/review-words.tsv</code> when saving from the HTML viewer, then run <code>apply</code>:
+  </p>
+  <div class="code-wrap">
+    <button class="copy-btn" type="button">Copy</button>
+    <pre><code>dotnet personal-typos.cs apply</code></pre>
+  </div>
+  <p>This emits two clean, structured files in <code>./personal-work/</code>:</p>
+  <ul>
+    <li><strong><code>cleaned-messages.jsonl</code>:</strong> Each surviving message becomes a bigram-safe record with language tag (<code>en</code>, <code>cs</code>, or <code>mixed</code>), source kind/weight, and segmented token arrays:
+      <code>{"ts":1700000100,"src":"signal","kind":"chat","weight":1,"lang":"cs","segments":[["myslím","že","už","půjdu"],["na","kafíčko"]]}</code>
+    </li>
+    <li><strong><code>approved-words.json</code>:</strong> All <code>KEEP</code> custom words (plus custom OOV targets from <code>MAP:&lt;target&gt;</code>) with preserved casing, counts, distinct UTC days, and per-source breakdown.</li>
+  </ul>
+
+  <!-- ==================== STAGE 5 ==================== -->
+  <h2 id="stage-5"><span class="step-num">STAGE 5</span> Building Your Personal Model &amp; Two Small Neural Networks</h2>
+  <p>
+    <code>tools/personal-build/personal-build.cs</code> takes <code>cleaned-messages.jsonl</code> and <code>approved-words.json</code> and builds all three personalization artifacts in a single multi-threaded, SIMD-accelerated (<code>Parallel.For</code> + <code>Vector&lt;float&gt;</code>) offline run.
+  </p>
+
+  <h3>Copy-and-Run Setup</h3>
+  <ol>
+    <li>From the <code>phonekeeb</code> repo root, bundle the script and the 10 stock <code>engine/data/*</code> tables (~29 MiB: word lists, bigrams, trigrams, and base <code>lm-en.bin</code> / <code>lm-cs.bin</code>) into a private folder outside the repo:</li>
+  </ol>
+  <div class="code-wrap">
+    <button class="copy-btn" type="button">Copy</button>
+    <pre><code>dotnet tools/personal-build/personal-build.cs --bundle-data "D:\private\personal-build"</code></pre>
+  </div>
+  <ol start="2">
+    <li>Copy <code>cleaned-messages.jsonl</code> and <code>approved-words.json</code> from Stage 4 into <code>D:\private\personal-build\</code> (or its <code>personal-work\</code> subfolder).</li>
+    <li>Run the builder with no arguments needed:</li>
+  </ol>
+  <div class="code-wrap">
+    <button class="copy-btn" type="button">Copy</button>
+    <pre><code>cd "D:\private\personal-build"
+dotnet personal-build.cs</code></pre>
+  </div>
+
+  <h3>What Gets Built (in <code>./personal-work/</code>)</h3>
+  <div class="grid-2">
+    <div class="mini-card">
+      <h4>1. <code>personal-model.json</code> <span class="pill ok">PersonalModel v2</span></h4>
+      <p>
+        Your personal n-gram dictionary and phrase statistics:
+      </p>
+      <ul>
+        <li><strong>Segment-safe n-grams:</strong> Unigrams, bigrams, and trigrams accumulate strictly inside <code>segments</code>; <code>SENT_START</code> attaches only to segment 0, token 0.</li>
+        <li><strong>Recency &amp; source weighting:</strong> Each message weights by <code>kind</code> (<code>1.0</code> chat, <code>0.5</code> AI) × exponential decay (<code>540</code>-day half-life).</li>
+        <li><strong>Bilingual mass balancing:</strong> If English dominates your chats (e.g. 9:1), Czech weights automatically boost toward <code>--cs-share 0.40</code> so Czech unigrams and sentence starts aren't drowned out.</li>
+        <li><strong>Pinned custom words:</strong> Every word in <code>approved-words.json</code> enters <code>pinned</code> with exact casing (<code>iPhone</code>, <code>OpenAI</code>) and a count floor of <code>3</code>.</li>
+        <li><strong>Cap-safe headroom:</strong> Pruned to <code>&lt;= 18,000</code> words and <code>&lt;= 45,000</code> bigram/trigram pairs, rescaled to <code>35,000</code> tokens (leaving <code>15,000</code> tokens of live typing headroom below <code>DECAY_LIMIT = 50,000</code>), with the validation-selected blend <code>weight</code> saved directly inside the file.</li>
+      </ul>
+    </div>
+
+    <div class="mini-card">
+      <h4>2. <code>lm-en.personal.bin</code> &amp; <code>lm-cs.personal.bin</code> <span class="pill accent">2× StripedLM</span></h4>
+      <p>
+        Two personalized small neural language models (one for English, one for Czech):
+      </p>
+      <ul>
+        <li><strong>Architecture:</strong> Phonekeeb's compact 6-layer <code>StripedLM</code> (<code>MLM1</code> v1 format, originally trained on OpenSubtitles).</li>
+        <li><strong>L2-anchored head fine-tuning:</strong> Keeps the 6-layer backbone frozen and fine-tunes the output head (<code>HeadBias[V]</code> + final LayerNorm <code>LnF[128]</code>) with L2 regularization (<code>tau</code> sweep) anchored to the stock weights so the model adapts to your register without forgetting general language.</li>
+        <li><strong>Safety guards:</strong> Calibrates <code>&lt;unk&gt;</code> for custom/extension words, skips updates whenever validation loss does not improve, and verifies each gzipped <code>MLM1</code> binary with an FNV-1a <code>vocabChecksum</code>.</li>
+        <li><strong>Zero runtime overhead:</strong> Drop-in weight replacement with identical byte format and sub-millisecond inference speed in the browser.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="callout">
+    <div class="callout-title">How Evaluation &amp; Refit Work</div>
+    <p>
+      <code>personal-build.cs</code> sorts messages chronologically by <code>ts</code> and splits <code>en</code>, <code>cs</code>, and <code>mixed</code> separately into <strong>oldest 90% train</strong> (with an inner 80/10 validation slice) and <strong>newest 10% held-out test</strong>. It prints a strictly numeric-only benchmark table on stdout (so English volume never masks Czech metrics), then refits the final exported files on <strong>100% of your messages</strong> (pass <code>--keep-holdout</code> if you want to inspect the 90%-trained models instead).
+    </p>
+  </div>
+
+  <!-- ==================== STAGE 6 ==================== -->
+  <h2 id="stage-6"><span class="step-num">STAGE 6</span> Importing into Phonekeeb &amp; Testing Live</h2>
+  <p>
+    Your personalized files stay strictly on your device inside the browser's storage for the phonekeeb origin, shared automatically across the main wheel keyboard (<code>index.html</code>), the Learned words manager (<code>dictionary.html</code>), and the desktop QWERTY playground (<code>qwerty.html</code>):
+  </p>
+  <ul>
+    <li><code>localStorage</code> (<code>phonekeeb.personal</code>) stores <code>personal-model.json</code>.</li>
+    <li><code>IndexedDB</code> (<code>phonekeeb.personalLm</code> via <code>personal-lm-store.js</code>) stores <code>lm-en.personal.bin</code> and <code>lm-cs.personal.bin</code>.</li>
+  </ul>
+
+  <div class="card">
+    <h3>Step-by-Step Browser Import</h3>
+    <ol>
+      <li>Open phonekeeb, either hosted at <a href="https://urza.github.io/phonekeeb/">urza.github.io/phonekeeb</a> (tap <strong>Settings → Force update</strong> if you have an older PWA cached) or locally by running <code>python3 -m http.server 8080</code> in the repo and opening <code>http://localhost:8080/dictionary.html</code>.</li>
+      <li>Open <strong>Learned words</strong> (<code>dictionary.html</code>) via the Settings gear (⚙) → <strong>Learned words</strong>.</li>
+      <li>Tap the gear icon (<strong>⚙</strong>) at the top right of <code>dictionary.html</code> to open <strong>Your data</strong>.</li>
+      <li>Tap <strong>Import file</strong> (or <strong>Merge file</strong> to combine with words already learned on that device) and select <code>personal-model.json</code>.</li>
+      <li>Under <strong>Personal neural LM</strong>, tap <strong>Import EN .bin</strong> → select <code>lm-en.personal.bin</code>, then tap <strong>Import CS .bin</strong> → select <code>lm-cs.personal.bin</code>.</li>
+      <li>Tap <strong>←</strong> to return to the keyboard, or open <code>qwerty.html</code> to test your personalized predictions immediately on a physical keyboard.</li>
+    </ol>
+  </div>
+
+  <p>
+    In <code>qwerty.html</code>, look at the top status bar: green dots on <strong><code>Personal</code></strong> and <strong><code>LM: personal</code></strong> confirm that both your personal n-gram dictionary and your fine-tuned neural <code>.bin</code> models are active. Hover or tap any status indicator for a live breakdown popover.
+  </p>
+
+  <!-- ==================== BENCHMARK ==================== -->
+  <h2 id="benchmark"><span class="step-num">RESULTS</span> Real-World Benchmark: What Gains to Expect</h2>
+  <p>
+    To illustrate what this pipeline produces on a real bilingual corpus, here are the strictly numeric, anonymized results from a 4-source run (<code>181,385</code> raw messages across Discord, Signal, ChatGPT, and Claude → <code>168,639</code> cleaned messages, <code>970,580</code> tokens across <code>208,493</code> bigram-safe segments, <code>686</code> reviewed OOV candidates, <code>631</code> approved custom words). Total Stage 5 build &amp; evaluation time was <strong>8.9 minutes</strong> on CPU.
+  </p>
+
+  <div class="stats">
+    <div class="stat">
+      <div class="stat-val">+3.9 pp</div>
+      <div class="stat-label">EN Keystroke Savings (KSS@6: 54.1% → 58.0%)</div>
+    </div>
+    <div class="stat">
+      <div class="stat-val">+3.4 pp</div>
+      <div class="stat-label">CS Keystroke Savings (KSS@6: 42.1% → 45.5%)</div>
+    </div>
+    <div class="stat">
+      <div class="stat-val">83 to 84%</div>
+      <div class="stat-label">Custom Vocab Recall (up from 0.1 to 0.2%)</div>
+    </div>
+    <div class="stat">
+      <div class="stat-val">−28%</div>
+      <div class="stat-label">Neural Perplexity Drop (0 extra runtime bytes)</div>
+    </div>
+  </div>
+
+  <h3>Held-Out Newest 10% English (14,988 messages · 5,000 eval tokens · weight 0.45)</h3>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Configuration</th>
+          <th class="num">KSS@6</th>
+          <th class="num">KSS@3</th>
+          <th class="num">next@1 / @3</th>
+          <th class="num">pref2@1 / @3</th>
+          <th class="num">Custom Recall</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>1. Stock <code>engine/</code></td>
+          <td class="num">54.1%</td>
+          <td class="num">48.1%</td>
+          <td class="num">14.9% / 24.4%</td>
+          <td class="num">59.3% / 75.0%</td>
+          <td class="num">0.1%</td>
+        </tr>
+        <tr>
+          <td>2. Stock + <code>personal-model.json</code></td>
+          <td class="num">57.8%</td>
+          <td class="num">52.7%</td>
+          <td class="num">22.7% / 35.4%</td>
+          <td class="num">63.4% / 78.6%</td>
+          <td class="num">83.1%</td>
+        </tr>
+        <tr>
+          <td>3. Stock + <code>lm-{en,cs}.personal.bin</code></td>
+          <td class="num">56.0%</td>
+          <td class="num">50.0%</td>
+          <td class="num">16.2% / 28.7%</td>
+          <td class="num">61.6% / 76.7%</td>
+          <td class="num">0.1%</td>
+        </tr>
+        <tr class="highlight">
+          <td>4. Full Personalized (JSON + Personal LM)</td>
+          <td class="num">58.0%</td>
+          <td class="num">52.9%</td>
+          <td class="num">22.7% / 35.8%</td>
+          <td class="num">63.6% / 78.9%</td>
+          <td class="num">83.4%</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>Held-Out Newest 10% Czech (1,660 messages · 5,000 eval tokens · csBoost 6.86× → 40% share)</h3>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Configuration</th>
+          <th class="num">KSS@6</th>
+          <th class="num">KSS@3</th>
+          <th class="num">next@1 / @3</th>
+          <th class="num">pref2@1 / @3</th>
+          <th class="num">Custom Recall</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>1. Stock <code>engine/</code></td>
+          <td class="num">42.1%</td>
+          <td class="num">36.0%</td>
+          <td class="num">10.4% / 17.4%</td>
+          <td class="num">42.2% / 57.1%</td>
+          <td class="num">0.2%</td>
+        </tr>
+        <tr>
+          <td>2. Stock + <code>personal-model.json</code></td>
+          <td class="num">45.2%</td>
+          <td class="num">38.8%</td>
+          <td class="num">10.0% / 17.4%</td>
+          <td class="num">46.3% / 61.4%</td>
+          <td class="num">84.0%</td>
+        </tr>
+        <tr>
+          <td>3. Stock + <code>lm-{en,cs}.personal.bin</code></td>
+          <td class="num">43.3%</td>
+          <td class="num">37.0%</td>
+          <td class="num">10.6% / 17.8%</td>
+          <td class="num">44.6% / 58.5%</td>
+          <td class="num">0.2%</td>
+        </tr>
+        <tr class="highlight">
+          <td>4. Full Personalized (JSON + Personal LM)</td>
+          <td class="num">45.5%</td>
+          <td class="num">38.9%</td>
+          <td class="num">10.2% / 17.8%</td>
+          <td class="num">46.9% / 61.9%</td>
+          <td class="num">84.2%</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    <strong>Output footprints:</strong> <code>personal-model.json</code> = <code>1.17 MiB</code> (<code>5,355</code> words, <code>45,000</code> bigrams, <code>45,000</code> trigrams, <code>34,228</code> tokens), <code>lm-en.personal.bin</code> = <code>3.49 MiB</code> gz (val NLL <code>4.8996 → 4.5621</code>, −28.6% perplexity), and <code>lm-cs.personal.bin</code> = <code>4.99 MiB</code> gz (val NLL <code>5.6108 → 5.3039</code>, −26.4% perplexity).
+  </p>
+
+  <!-- ==================== REFERENCES ==================== -->
+  <h2 id="references"><span class="step-num">REF</span> Repository Map &amp; References</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Component</th>
+          <th>Location / Link</th>
+          <th>Purpose</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Source Exporters &amp; Cleaner</td>
+          <td><code>tools/personal-sources-exports/</code> (<a href="https://github.com/urza/phonekeeb/pull/7">PR #7</a>)</td>
+          <td>Signal, Discord, Claude, ChatGPT single-file exporters + <code>jsonl-clean.cs</code></td>
+        </tr>
+        <tr>
+          <td>Typo Filter &amp; HTML Review</td>
+          <td><code>tools/personal-typos/</code> (<a href="https://github.com/urza/phonekeeb/pull/7">PR #7</a>)</td>
+          <td><code>personal-typos.cs</code>, <code>review-table.html</code>, <code>review-cards.html</code>, bundled <code>data/</code></td>
+        </tr>
+        <tr>
+          <td>Model &amp; Neural LM Builder</td>
+          <td><code>tools/personal-build/</code> (<a href="https://github.com/urza/phonekeeb/pull/8">PR #8</a>)</td>
+          <td><code>personal-build.cs</code>: <code>PersonalModel</code> v2 + EN/CS <code>StripedLM</code> fine-tuner &amp; evaluator</td>
+        </tr>
+        <tr>
+          <td>Browser Import &amp; Storage</td>
+          <td><code>dictionary.html</code>, <code>personal-lm-store.js</code> (<a href="https://github.com/urza/phonekeeb/pull/8">PR #8</a>)</td>
+          <td>Import/merge JSON dictionary (<code>localStorage</code>) and <code>.personal.bin</code> models (<code>IndexedDB</code>)</td>
+        </tr>
+        <tr>
+          <td>Desktop Testing Playground</td>
+          <td><code>qwerty.html</code>, <code>qwerty.js</code> (<a href="https://github.com/urza/phonekeeb/pull/9">PR #9</a>)</td>
+          <td>Physical-keyboard playground wired to <code>engine/</code> with live Personal &amp; LM indicators</td>
+        </tr>
+        <tr>
+          <td>.NET 11 File-Based Apps</td>
+          <td><a href="https://learn.microsoft.com/en-us/dotnet/core/sdk/file-based-apps">Microsoft Learn Documentation</a></td>
+          <td>Running and Native AOT publishing single-file <code>.cs</code> tools without <code>.csproj</code></td>
+        </tr>
+        <tr>
+          <td>DiscordChatExporter</td>
+          <td><a href="https://github.com/Tyrrrz/DiscordChatExporter">github.com/Tyrrrz/DiscordChatExporter</a></td>
+          <td>Exporting Discord DM/channel history to JSON (tested with v2.48.0)</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <footer>
+    <span>Phonekeeb Personalization Guide · Offline Self-Contained HTML</span>
+    <span><a href="https://github.com/urza/phonekeeb">github.com/urza/phonekeeb</a></span>
+  </footer>
+</main>
+
+<script>
+  // Light / Dark theme toggle
+  (function () {
+    const root = document.documentElement;
+    const btn = document.getElementById("themeToggle");
+    const saved = localStorage.getItem("pk-guide-theme");
+    if (saved === "light" || saved === "dark") root.setAttribute("data-theme", saved);
+
+    function currentTheme() {
+      const attr = root.getAttribute("data-theme");
+      if (attr) return attr;
+      return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    }
+    function updateLabel() {
+      btn.textContent = currentTheme() === "dark" ? "☀ Light" : "☾ Dark";
+    }
+    updateLabel();
+    btn.addEventListener("click", () => {
+      const next = currentTheme() === "dark" ? "light" : "dark";
+      root.setAttribute("data-theme", next);
+      localStorage.setItem("pk-guide-theme", next);
+      updateLabel();
+    });
+  })();
+
+  // Copy buttons for code blocks
+  document.querySelectorAll(".copy-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const code = btn.parentElement.querySelector("code");
+      if (!code) return;
+      navigator.clipboard.writeText(code.textContent).then(() => {
+        const prev = btn.textContent;
+        btn.textContent = "Copied";
+        setTimeout(() => { btn.textContent = prev; }, 1400);
+      });
+    });
+  });
+</script>
+</body>
+</html>
