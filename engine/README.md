@@ -17,14 +17,14 @@ The host owns persistence (for example `localStorage`, `IndexedDB`, `chrome.stor
 ### Core Predictor (`engine/prediction.js`)
 - `new Predictor(sources, options)`: Build a single-language or mixed-language predictor from `[{ id, words, bigrams, trigrams, neural }]`.
   - `options.typoScorer`: Optional `(candidateKey, typedPrefix, candidateWord) => number` multiplier in `[0, 1]` that replaces edit-distance-1 `defaultTypoScorer` with a custom input-noise model (such as continuous key or stroke posteriors).
-  - `options.personalWeight`: Optional linear weight in `[0, 1]` on `PersonalModel` probabilities (default `0.3`).
+  - `options.personalWeight`: Optional linear weight in `[0, 1]` on `PersonalModel` probabilities (default `0.3`; overrides any store-persisted `personalModel.weight`).
 - `predictor.predict(prefix, limit, context)`: Return up to `limit` display-cased suggestion strings for `prefix` under `context` (`{ prev, prev2, recent, start, textBefore }`).
 - `predictor.predictWithScores(prefix, limit, context)`: Return ranked objects `{ word, score, prob, typo, verbatim }` matching `predict()` order, where `prob` is normalized over the active candidate mass (`0` for the verbatim fallback chip).
 - `predictor.addWords(langId, words)`: Append extension unigram entries (`[[word, count], ...]`) into compact columnar prefix and SymSpell buckets.
 - `predictor.setTrigrams(langId, trigrams)` / `predictor.clearTrigrams()`: Attach or drop lazy-loaded trigram tables.
 - `predictor.setNeuralModel(langId, miniLm, options)` / `predictor.clearNeuralModels()`: Attach or drop `MiniLM` instances.
 - `predictor.prefetchContext(context)`: Advance incremental neural KV and conv state ahead of the first keystroke of a word.
-- `predictor.setPersonal(personalModel, options)`: Bind a `PersonalModel` (and optional `{ weight }` override) for count blending, custom vocabulary enrollment, pinned casing, block-list filtering, cross-language unigram backoff damping on 0-to-1-letter prefixes, and unaccented Czech twin suppression.
+- `predictor.setPersonal(personalModel, options)`: Bind a `PersonalModel` (using `options.weight`, else `personalModel.weight` when present, else `0.3`) for count blending, custom vocabulary enrollment, pinned casing, block-list filtering, cross-language unigram backoff damping on 0-to-1-letter prefixes, and unaccented Czech twin suppression.
 - String and edit helpers: `stripDiacritics`, `matchKey`, `applyPrefixCase`, `withinOneEdit`, `withinOneEditPrefix`, `defaultTypoScorer`.
 
 ### Neural Language Model (`engine/mini-lm.js`)
@@ -32,7 +32,7 @@ The host owns persistence (for example `localStorage`, `IndexedDB`, `chrome.stor
 - `MiniLM`: Causal `StripedLM` word-level runtime supporting per-row `INT8` and group-32 `INT4` weights, incremental 48-token KV/conv caching, and FNV-1a vocabulary checksum verification (`vocabChecksum`).
 
 ### Personalization Store (`engine/prediction.js`)
-- `new PersonalModel(data)`: On-device unigram, bigram, and trigram store with 50,000-token count halving, 30-day exponential time decay (`ageIfDue()`), `pin()`, `unpin()`, `block()`, `unblock()`, `forget()`, `forgetPair()`, `merge()`, `clearLog()`, and `toJSON()`.
+- `new PersonalModel(data)`: On-device unigram, bigram, and trigram store (plus optional offline-tuned `weight` in `[0.05, 0.85]`) with 50,000-token count halving, 30-day exponential time decay (`ageIfDue()`), `pin()`, `unpin()`, `block()`, `unblock()`, `forget()`, `forgetPair()`, `merge()`, `clearLog()`, and `toJSON()`.
 - `validatePersonalStore(input)`: Strict size, count, and token validator for user-supplied JSON imports (`isValidWord`, `SENT_START`, `MAX_WORD_LEN`, `WORDS_CAP`, `CTX_CAP`, `MAX_IMPORT_BYTES`, `dayNumber`).
 
 ### Session, Learning, and Typo Helpers (`engine/session.js`)

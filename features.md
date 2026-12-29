@@ -445,8 +445,10 @@ weight to the glide targets the language model expects next.
   without chip taps cannot drown out diacritic restoration. Each learned word records its previous word,
   or a start-of-message token when it opens the text or follows a
   newline, so the model also predicts first words. Scores blend as
-  0.7 x static + 0.3 x personal (`options.personalWeight`), with stupid
-  backoff inside the personal store too. Personal bigram, trigram, and
+  `(1 - w) * static + w * personal` where `w` defaults to `0.3`
+  (`options.personalWeight` or an offline-tuned `weight` stored inside
+  `personal-model.json`), with stupid backoff inside the personal store
+  too. Personal bigram, trigram, and
   start-of-message hits carry no language prior, while context-free
   personal unigram backoff on 0-to-1-letter prefixes scales by each
   word's Bayesian active-language share once the sticky HMM settles past
@@ -501,14 +503,19 @@ weight to the glide targets the language model expects next.
      `SENT_START` attached only to a message's first segment,
      540-day exponential recency weighting, automatic Czech count
      rebalancing toward a 40% share (`--cs-share 0.40`), explicit-case
-     pinning of `approved-words.json` words at a floor of 3, pruning to
+     pinning of `approved-words.json` words at a floor of 3, recurring
+     out-of-vocabulary enrollment floor of 2 preserved during budget
+     trimming, validation-tuned blend `weight`, pruning to
      at most 18000 unigrams and 45000 bigram and trigram pairs, and
      integer rescaling to `--target-tokens 35000` (leaving 15000 tokens
      of headroom below `DECAY_LIMIT = 50000`).
   2. `lm-en.personal.bin` and `lm-cs.personal.bin`: gzipped `MLM1` v1
      `StripedLM` binaries with L2-anchored `headBias` and `lnF`
-     fine-tuned in parallel SIMD C# over the frozen 6-layer backbone,
-     calibrated `<unk>` tail allocation, and zero extra runtime bytes.
+     fine-tuned in parallel SIMD C# over pre-scheduled bounded positions
+     of the frozen 6-layer backbone, guarded by chronological validation
+     loss (reverting to stock weights if validation NLL does not
+     improve), calibrated `<unk>` tail allocation, and zero extra
+     runtime bytes.
   3. A privacy-safe numeric-only 4-row held-out ablation report on
      newest 10% English and newest 10% Czech separately, sweeping
      `PERSONAL_WEIGHT` (`0.10 .. 0.45`) and L2 regularization (`tau`)
@@ -581,8 +588,10 @@ show.
   (`phonekeeb.personalLm`, 25 MB cap per binary). When personal `.bin`
   models are stored, `dictionary.html` appends `lm:personal` to its
   header stats line, and `main.js` loads the saved `IndexedDB` binaries
-  ahead of `./engine/data/lm-{en,cs}.bin` (updating automatically on
-  back/forward-cache restores).
+  ahead of `./engine/data/lm-{en,cs}.bin` (falling back per language to
+  the shipped stock `.bin` if a saved binary fails parsing or
+  `vocabChecksum` binding after a vocabulary update, and updating
+  automatically on back/forward-cache restores).
 - Views cap at 300 rows with a line saying how many were left out;
   search reaches the tail. An expanded word shows at most 8 pairs per
   direction.
@@ -1115,7 +1124,7 @@ Tuned constants, one place to read them all:
 | Candidate scan | core first-letter bucket + active n-gram ext successors + columnar 1/2/3/4-letter ext buckets (`EXT_BUCKET_CAP = 64` for lengths 1 to 3) + 4-letter SymSpell ext typo buckets |
 | Extension load chunk | 4000 words per slice (~6 ms time budget) |
 | Language posterior | sticky 2-state HMM, window 8 words, switch prob 0.05, cognate margin 1.2 (settled >= 0.58), log-odds clamp 2.5, prefix-length floors `[0.005, 0.005, 0.02, 0.05]` |
-| Personal blend | 0.3 x personal + 0.7 x static (`options.personalWeight`); context-free personal unigram backoff on 0..1-letter prefixes scales by Bayesian language share when sticky HMM >= 0.70 |
+| Personal blend | `w * personal + (1 - w) * static` (`w = 0.3` default, `personalModel.weight` in `[0.05, 0.85]` when imported, or `options.personalWeight`); context-free personal unigram backoff on 0..1-letter prefixes scales by Bayesian language share when sticky HMM >= 0.70 |
 | Offline personal builder | `tools/personal-build/personal-build.cs` (`.NET 11`, zero NuGet): 90/10 per-language chronological split, 540-day half-life, 40% CS share target, caps `18000` words / `45000` bi / `45000` tri, rescaled to `35000` tokens (`< 50000` decay cap), L2-anchored `StripedLM` `MLM1` v1 `headBias + lnF` fine-tuning, local `IndexedDB` `.bin` import (`25 MB` cap) |
 | Personal enrollment | out-of-vocabulary words need 2 sightings |
 | Personal decay | halve all counts past 50000 learned tokens |

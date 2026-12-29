@@ -567,53 +567,97 @@ internal static class PersonalBuildApp
             opts,
             todayDay);
 
-        // 4. Extract frozen 6-layer StripedLM hidden states once per language across all messages,
-        //    then slice cleanly into sub-train / val / train90 / all100 with zero future leakage.
-        var enHiddenCorpus = NeuralHeadFineTuner.ExtractHiddenCorpus(
-            baseEnTemplate,
-            staticAssets,
-            splits.EnAll,
-            splits.MixedAll,
-            lang: "en",
-            opts.HalfLifeDays);
-
-        var csHiddenCorpus = NeuralHeadFineTuner.ExtractHiddenCorpus(
-            baseCsTemplate,
-            staticAssets,
-            splits.CsAll,
-            splits.MixedAll,
-            lang: "cs",
-            opts.HalfLifeDays);
-
+        // 4. Sequentially extract bounded frozen 6-layer StripedLM hidden states and
+        //    fine-tune EN then CS so both hidden corpora never coexist in memory.
         double[] tauGrid = [2.0, 6.0, 15.0, 40.0, 100.0];
 
-        var enTune = NeuralHeadFineTuner.SweepAndFit(
-            baseEnTemplate,
-            enHiddenCorpus,
-            splits.EnSubTrain,
-            splits.MixedSubTrain,
-            splits.EnVal,
-            splits.MixedVal,
-            splits.EnTrain90,
-            splits.MixedTrain90,
-            tauGrid,
-            opts.MaxNeuralPositions,
-            opts.FineTuneSteps,
-            opts.BenchHeads);
+        NeuralTuneSummary enTune;
+        MiniLmTemplate? prefitFinalEn = null;
+        {
+            var enHiddenCorpus = NeuralHeadFineTuner.ExtractHiddenCorpus(
+                baseEnTemplate,
+                staticAssets,
+                splits.EnSubTrain,
+                splits.EnVal,
+                splits.EnTest10,
+                splits.MixedSubTrain,
+                splits.MixedVal,
+                splits.MixedTest10,
+                lang: "en",
+                opts.HalfLifeDays,
+                opts.MaxNeuralPositions,
+                opts.KeepHoldout);
 
-        var csTune = NeuralHeadFineTuner.SweepAndFit(
-            baseCsTemplate,
-            csHiddenCorpus,
-            splits.CsSubTrain,
-            splits.MixedSubTrain,
-            splits.CsVal,
-            splits.MixedVal,
-            splits.CsTrain90,
-            splits.MixedTrain90,
-            tauGrid,
-            opts.MaxNeuralPositions,
-            opts.FineTuneSteps,
-            opts.BenchHeads);
+            enTune = NeuralHeadFineTuner.SweepAndFit(
+                baseEnTemplate,
+                enHiddenCorpus,
+                splits.EnSubTrain,
+                splits.MixedSubTrain,
+                splits.EnVal,
+                splits.MixedVal,
+                splits.EnTrain90,
+                splits.MixedTrain90,
+                tauGrid,
+                opts.MaxNeuralPositions,
+                opts.FineTuneSteps,
+                opts.BenchHeads);
+
+            if (!opts.KeepHoldout)
+            {
+                prefitFinalEn = NeuralHeadFineTuner.FitFinal(
+                    baseEnTemplate,
+                    enHiddenCorpus,
+                    splits.EnAll,
+                    splits.MixedAll,
+                    enTune,
+                    opts.MaxNeuralPositions,
+                    opts.FineTuneSteps);
+            }
+        }
+
+        NeuralTuneSummary csTune;
+        MiniLmTemplate? prefitFinalCs = null;
+        {
+            var csHiddenCorpus = NeuralHeadFineTuner.ExtractHiddenCorpus(
+                baseCsTemplate,
+                staticAssets,
+                splits.CsSubTrain,
+                splits.CsVal,
+                splits.CsTest10,
+                splits.MixedSubTrain,
+                splits.MixedVal,
+                splits.MixedTest10,
+                lang: "cs",
+                opts.HalfLifeDays,
+                opts.MaxNeuralPositions,
+                opts.KeepHoldout);
+
+            csTune = NeuralHeadFineTuner.SweepAndFit(
+                baseCsTemplate,
+                csHiddenCorpus,
+                splits.CsSubTrain,
+                splits.MixedSubTrain,
+                splits.CsVal,
+                splits.MixedVal,
+                splits.CsTrain90,
+                splits.MixedTrain90,
+                tauGrid,
+                opts.MaxNeuralPositions,
+                opts.FineTuneSteps,
+                opts.BenchHeads);
+
+            if (!opts.KeepHoldout)
+            {
+                prefitFinalCs = NeuralHeadFineTuner.FitFinal(
+                    baseCsTemplate,
+                    csHiddenCorpus,
+                    splits.CsAll,
+                    splits.MixedAll,
+                    csTune,
+                    opts.MaxNeuralPositions,
+                    opts.FineTuneSteps);
+            }
+        }
 
         // 5. Sweep PERSONAL_WEIGHT (0.10 .. 0.45) on chronological validation slice (enVal + csVal).
         double[] weightGrid = [0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45];
@@ -701,26 +745,11 @@ internal static class PersonalBuildApp
                 opts,
                 todayDay);
 
-            finalEnTemplate = NeuralHeadFineTuner.FitFinal(
-                baseEnTemplate,
-                enHiddenCorpus,
-                splits.EnAll,
-                splits.MixedAll,
-                enTune.BestTau,
-                enTune.BestUseLnF,
-                opts.MaxNeuralPositions,
-                opts.FineTuneSteps);
-
-            finalCsTemplate = NeuralHeadFineTuner.FitFinal(
-                baseCsTemplate,
-                csHiddenCorpus,
-                splits.CsAll,
-                splits.MixedAll,
-                csTune.BestTau,
-                csTune.BestUseLnF,
-                opts.MaxNeuralPositions,
-                opts.FineTuneSteps);
+            finalEnTemplate = prefitFinalEn!;
+            finalCsTemplate = prefitFinalCs!;
         }
+
+        finalPm.Store.Weight = Math.Round(bestWeight, 3);
 
         string pmOutPath = Path.Combine(outDir, "personal-model.json");
         byte[] pmJsonBytes = PersonalModelBuilder.SerializeToUtf8Json(finalPm.Store);
@@ -816,31 +845,22 @@ internal static class PersonalBuildApp
             $"Approved custom words pinned: {approvedCount} | " +
             $"PersonalModel v2 ({(keepHoldout ? "train90" : "full100")}): " +
             $"words={finalPm.Store.Uni.Count}, biPairs={finalPm.BiPairs}, triPairs={finalPm.TriPairs}, " +
-            $"tokens={finalPm.Store.Total}, csBoost={finalPm.AppliedCsBoost:F2}x, csShare={finalPm.EffectiveCsShare * 100.0:F1}%, " +
-            $"size={pmBytes / 1024.0:F1} KiB");
-        string enSubspaceNote = enTune.Subspace128ValNll > 0.0
-            ? $", untied-subspace128 {enTune.Subspace128ValNll:F4}"
-            : "";
-        string csSubspaceNote = csTune.Subspace128ValNll > 0.0
-            ? $", untied-subspace128 {csTune.Subspace128ValNll:F4}"
-            : "";
-        Console.WriteLine(
-            $"StripedLM EN fine-tune: mode={(enTune.BestUseLnF ? "bias+lnF" : "bias-only")}, " +
-            $"L2 tau={enTune.BestTau:F1}, val NLL {enTune.BaseValNll:F4} -> {enTune.BestValNll:F4} " +
-            $"(bias-only {enTune.BestBiasOnlyValNll:F4}, bias+lnF {enTune.BestBiasLnFValNll:F4}{enSubspaceNote}), " +
-            $"gz={lmEnBytes / 1048576.0:F2} MiB");
-        Console.WriteLine(
-            $"StripedLM CS fine-tune: mode={(csTune.BestUseLnF ? "bias+lnF" : "bias-only")}, " +
-            $"L2 tau={csTune.BestTau:F1}, val NLL {csTune.BaseValNll:F4} -> {csTune.BestValNll:F4} " +
-            $"(bias-only {csTune.BestBiasOnlyValNll:F4}, bias+lnF {csTune.BestBiasLnFValNll:F4}{csSubspaceNote}), " +
-            $"gz={lmCsBytes / 1048576.0:F2} MiB");
+            $"tokens={finalPm.Store.Total}, weight={bestWeight:F2}, csBoost={finalPm.AppliedCsBoost:F2}x, " +
+            $"csShare={finalPm.EffectiveCsShare * 100.0:F1}%, size={pmBytes / 1024.0:F1} KiB");
+        PrintNeuralTuneLine("EN", enTune, lmEnBytes);
+        PrintNeuralTuneLine("CS", csTune, lmCsBytes);
 
         Console.WriteLine();
         Console.WriteLine("--- Chronological Validation Sweep: PERSONAL_WEIGHT ---");
         Console.WriteLine("  weight | EN val KSS@6 | CS val KSS@6 | Macro KSS@6");
         foreach (var r in sweepRows)
         {
-            string mark = Math.Abs(r.Weight - bestWeight) < 1e-9 ? " *" : "";
+            bool isBest = Math.Abs(r.Weight - bestWeight) < 1e-9;
+            bool isStockDefault = Math.Abs(r.Weight - 0.30) < 1e-9;
+            string mark = isBest && isStockDefault ? " * (default)"
+                : isBest ? " *"
+                : isStockDefault ? "   (default)"
+                : "";
             Console.WriteLine($"   {r.Weight:F2}  |    {r.EnKss6,6:F2}%   |    {r.CsKss6,6:F2}%   |   {r.MacroKss6,6:F2}%{mark}");
         }
 
@@ -857,6 +877,28 @@ internal static class PersonalBuildApp
 
         Console.WriteLine();
         Console.WriteLine($"Completed in {elapsedSec:F2}s.");
+    }
+
+    private static void PrintNeuralTuneLine(string langLabel, NeuralTuneSummary tune, int gzBytes)
+    {
+        if (!tune.HasValidation)
+        {
+            Console.WriteLine(
+                $"StripedLM {langLabel} fine-tune: mode=stock (skipped, empty validation slice), " +
+                $"gz={gzBytes / 1048576.0:F2} MiB");
+            return;
+        }
+        string modeStr = !tune.Improved
+            ? "stock (val unchanged)"
+            : (tune.BestUseLnF ? "bias+lnF" : "bias-only");
+        string subspaceNote = tune.Subspace128ValNll > 0.0
+            ? $", untied-subspace128 {tune.Subspace128ValNll:F4}"
+            : "";
+        Console.WriteLine(
+            $"StripedLM {langLabel} fine-tune: mode={modeStr}, " +
+            $"L2 tau={tune.BestTau:F1}, val NLL {tune.BaseValNll:F4} -> {tune.BestValNll:F4} " +
+            $"(bias-only {tune.BestBiasOnlyValNll:F4}, bias+lnF {tune.BestBiasLnFValNll:F4}{subspaceNote}), " +
+            $"gz={gzBytes / 1048576.0:F2} MiB");
     }
 
     private static void PrintLanguageAblationTable(
@@ -929,6 +971,7 @@ internal static class PersonalBuildApp
         w.WriteNumber("biPairs", finalPm.BiPairs);
         w.WriteNumber("triPairs", finalPm.TriPairs);
         w.WriteNumber("tokens", finalPm.Store.Total);
+        w.WriteNumber("weight", finalPm.Store.Weight ?? bestWeight);
         w.WriteNumber("csBoost", finalPm.AppliedCsBoost);
         w.WriteNumber("csShare", finalPm.EffectiveCsShare);
         w.WriteNumber("bytes", pmBytes);
@@ -961,7 +1004,9 @@ internal static class PersonalBuildApp
     {
         w.WritePropertyName(prop);
         w.WriteStartObject();
-        w.WriteString("mode", t.BestUseLnF ? "bias+lnF" : "bias-only");
+        w.WriteBoolean("hasValidation", t.HasValidation);
+        w.WriteBoolean("improved", t.Improved);
+        w.WriteString("mode", !t.Improved ? "stock" : (t.BestUseLnF ? "bias+lnF" : "bias-only"));
         w.WriteNumber("tau", t.BestTau);
         w.WriteNumber("baseValNll", t.BaseValNll);
         w.WriteNumber("bestValNll", t.BestValNll);
@@ -1251,7 +1296,11 @@ internal sealed class PersonalStore
     public const int DecayLimit = 50000;
     public const double Backoff = 0.4;
 
+    public const double MinPersonalWeight = 0.05;
+    public const double MaxPersonalWeight = 0.85;
+
     public int Day { get; set; }
+    public double? Weight { get; set; }
     public readonly List<string> UniOrder = [];
     public readonly Dictionary<string, int> Uni = new(StringComparer.Ordinal);
     public readonly Dictionary<string, int> Seen = new(StringComparer.Ordinal);
@@ -1355,6 +1404,13 @@ internal sealed class PersonalStore
         store.Day = root.TryGetProperty("day", out var dProp) && dProp.ValueKind == JsonValueKind.Number
             ? dProp.GetInt32()
             : DayNumber(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+        if (root.TryGetProperty("weight", out var wProp) && wProp.ValueKind == JsonValueKind.Number &&
+            wProp.TryGetDouble(out double wVal) && double.IsFinite(wVal) &&
+            wVal >= MinPersonalWeight && wVal <= MaxPersonalWeight)
+        {
+            store.Weight = Math.Round(wVal, 3);
+        }
 
         if (root.TryGetProperty("uni", out var uniEl) && uniEl.ValueKind == JsonValueKind.Object)
         {
@@ -1495,6 +1551,14 @@ internal sealed class PersonalStore
             throw new InvalidOperationException("Invalid version field.");
         if (d.TryGetProperty("day", out var dayEl) && (dayEl.ValueKind != JsonValueKind.Number || !dayEl.TryGetInt32(out int dayVal) || dayVal < 0))
             throw new InvalidOperationException("Invalid day field.");
+        if (d.TryGetProperty("weight", out var weightEl))
+        {
+            if (weightEl.ValueKind != JsonValueKind.Number || !weightEl.TryGetDouble(out double wVal) ||
+                !double.IsFinite(wVal) || wVal < MinPersonalWeight || wVal > MaxPersonalWeight)
+            {
+                throw new InvalidOperationException("Invalid weight field.");
+            }
+        }
 
         static void CheckFlat(JsonElement root, string name, int cap)
         {
@@ -1559,6 +1623,29 @@ internal sealed class PersonalStore
         CheckNested(d, "tri", StringFolding.IsValidTriKey);
         CheckList(d, "blocked");
         CheckList(d, "pinned");
+
+        if (d.TryGetProperty("log", out var logEl))
+        {
+            if (logEl.ValueKind != JsonValueKind.Array)
+                throw new InvalidOperationException("Field 'log' must be an array.");
+            int logCount = 0;
+            foreach (var entry in logEl.EnumerateArray())
+            {
+                logCount++;
+                if (logCount > WordsCap)
+                    throw new InvalidOperationException($"Field 'log' exceeds {WordsCap} entries.");
+                if (entry.ValueKind != JsonValueKind.Array || entry.GetArrayLength() < 3)
+                    throw new InvalidOperationException("Invalid history log entry.");
+                string? w0 = entry[0].ValueKind == JsonValueKind.String ? entry[0].GetString() : null;
+                string? w1 = entry[1].ValueKind == JsonValueKind.String ? entry[1].GetString() : null;
+                bool tsOk = entry[2].ValueKind == JsonValueKind.Number &&
+                            entry[2].TryGetDouble(out double ts) &&
+                            double.IsFinite(ts) &&
+                            ts >= 0.0;
+                if (!StringFolding.IsValidWord(w0) || w1 is null || (w1.Length > 0 && !StringFolding.IsValidWord(w1)) || !tsOk)
+                    throw new InvalidOperationException("Invalid history log entry.");
+            }
+        }
     }
 }
 
@@ -2770,9 +2857,9 @@ internal sealed class StaticAssets
         MiniLmTemplate? enLm = null,
         MiniLmTemplate? csLm = null,
         PersonalStore? personal = null,
-        double personalWeight = 0.30)
+        double? personalWeight = null)
     {
-        var engine = new PredictorEngine(this, personalWeight);
+        var engine = new PredictorEngine(this, personalWeight ?? 0.30);
         if (includeNeural)
         {
             if (enLm is not null) engine.SetNeuralModel(0, new MiniLmInstance(enLm));
@@ -3184,7 +3271,8 @@ internal sealed class PredictorEngine
     private readonly double[] _neuralUnkFactor = [0.0, 0.0];
 
     private PersonalStore? _personal;
-    private double _personalWeight;
+    private readonly double _defaultPersonalWeight;
+    private double? _personalWeightOverride;
     private readonly List<VocabEntry> _personalEntries = [];
     private readonly List<VocabEntry> _personalExtEntries = [];
     private readonly List<VocabEntry> _personalExactExtEntries = [];
@@ -3197,7 +3285,7 @@ internal sealed class PredictorEngine
     public PredictorEngine(StaticAssets assets, double personalWeight = 0.30)
     {
         _assets = assets;
-        _personalWeight = personalWeight;
+        _defaultPersonalWeight = personalWeight;
     }
 
     public void SetNeuralModel(int langIdx, MiniLmInstance? instance, double alpha = DefaultNeuralAlpha, double unkScale = DefaultNeuralUnkScale)
@@ -3218,7 +3306,7 @@ internal sealed class PredictorEngine
     public void SetPersonal(PersonalStore? store, double? weight = null)
     {
         _personal = store;
-        if (weight is double w) _personalWeight = w;
+        _personalWeightOverride = weight;
         SyncPersonalEntries();
     }
 
@@ -3668,7 +3756,7 @@ internal sealed class PredictorEngine
         bool triKnown = succ2[0] is not null || succ2[1] is not null;
 
         PersonalStore? pers = _personal is { Total: > 0 } ps ? ps : null;
-        double pWeight = _personalWeight;
+        double pWeight = _personalWeightOverride ?? pers?.Weight ?? _defaultPersonalWeight;
         double maxLangPrior = Math.Max(prior[0], prior[1]);
         bool guardPersUnigram = pers is not null && p.Length <= 1 && maxLangPrior >= 0.70;
         double pEnVal = prior[0];
@@ -3684,13 +3772,16 @@ internal sealed class PredictorEngine
             double rawPersP = d1.Prob + d2.Prob;
             if (rawPersP <= 0.0 || !guardPersUnigram || d1.HasContext || d2.HasContext)
                 return rawPersP;
-            if (StringFolding.ContainsCzechDiacritics(lowWord)) return rawPersP * pCsVal;
-            if (StringFolding.ContainsEnglishApostrophe(lowWord)) return rawPersP * pEnVal;
 
             double uEn = knownEntry is not null ? knownEntry.PEn : _assets.WordProbInLang(0, lowWord);
             double uCs = knownEntry is not null ? knownEntry.PCs : _assets.WordProbInLang(1, lowWord);
             double uSum = uEn + uCs;
-            return uSum > 0.0 ? rawPersP * ((pEnVal * uEn + pCsVal * uCs) / uSum) : rawPersP;
+            if (uSum > 0.0)
+                return rawPersP * ((pEnVal * uEn + pCsVal * uCs) / uSum);
+
+            if (StringFolding.ContainsCzechDiacritics(lowWord)) return rawPersP * pCsVal;
+            if (StringFolding.ContainsEnglishApostrophe(lowWord)) return rawPersP * pEnVal;
+            return rawPersP;
         }
 
         HashSet<string>? blocked = _personal is { Blocked.Count: > 0 } pb ? pb.Blocked : null;
@@ -5014,6 +5105,7 @@ internal static class PersonalModelBuilder
                 : Math.Min(4.0, opts.TargetTokens / totalKeptWeight));
 
         var scaledUni = new Dictionary<string, int>(keptUniNames.Count, StringComparer.Ordinal);
+        var recurringOovSet = new HashSet<string>(StringComparer.Ordinal);
         long currentUniSum = 0;
 
         foreach (string w in keptUniNames)
@@ -5024,9 +5116,14 @@ internal static class PersonalModelBuilder
             bool isRecurringOov = !isPinned && st.RawCount >= 2 && !staticAssets.IsKnownStaticWord(w.ToLowerInvariant());
 
             if (isPinned)
+            {
                 c = Math.Max(c, PersonalStore.PinCount);
+            }
             else if (isRecurringOov)
+            {
                 c = Math.Max(c, PersonalStore.PersonalMinCount);
+                recurringOovSet.Add(w);
+            }
 
             if (c >= 1)
             {
@@ -5036,14 +5133,20 @@ internal static class PersonalModelBuilder
             }
         }
 
-        // Trim proportionally if floors pushed currentUniSum past TargetTokens.
+        // Trim proportionally if floors pushed currentUniSum past TargetTokens,
+        // preserving both PinCount (3) for pinned words and PersonalMinCount (2)
+        // for recurring OOV words so enrollment in Predictor.syncPersonalEntries holds.
         if (currentUniSum > opts.TargetTokens)
         {
+            int FloorFor(string w) =>
+                pinnedSet.Contains(w) ? PersonalStore.PinCount
+                : recurringOovSet.Contains(w) ? PersonalStore.PersonalMinCount
+                : 1;
+
             long floorSum = 0;
             foreach (var (w, c) in scaledUni)
             {
-                int fl = pinnedSet.Contains(w) ? PersonalStore.PinCount : 1;
-                floorSum += Math.Min(c, fl);
+                floorSum += Math.Min(c, FloorFor(w));
             }
             if (opts.TargetTokens > floorSum && currentUniSum > floorSum)
             {
@@ -5051,7 +5154,7 @@ internal static class PersonalModelBuilder
                 currentUniSum = 0;
                 foreach (string w in scaledUni.Keys.ToList())
                 {
-                    int fl = pinnedSet.Contains(w) ? PersonalStore.PinCount : 1;
+                    int fl = FloorFor(w);
                     int oldC = scaledUni[w];
                     int newC = oldC <= fl ? oldC : fl + (int)Math.Floor((oldC - fl) * trimFactor);
                     scaledUni[w] = newC;
@@ -5206,6 +5309,8 @@ internal static class PersonalModelBuilder
             w.WriteStartObject();
             w.WriteNumber("v", 2);
             w.WriteNumber("day", store.Day);
+            if (store.Weight is double tunedWeight)
+                w.WriteNumber("weight", tunedWeight);
 
             w.WritePropertyName("uni");
             w.WriteStartObject();
@@ -5279,8 +5384,10 @@ internal sealed class MessageHiddenRecord
     public required double TsSeconds { get; init; }
     public required bool HasTimestamp { get; init; }
     public required double BaseMsgWeight { get; init; }
-    public required int[] BosTargets { get; init; }
-    public required byte[] BosUnkIsExt { get; init; }
+    public required int? BosTarget { get; init; }
+    public required bool BosIsExt { get; init; }
+    public required int[] AllNonBosTargets { get; init; }
+    public required byte[] AllNonBosIsExt { get; init; }
     public required ExtractedPosition[] NonBosPositions { get; init; }
 }
 
@@ -5309,6 +5416,8 @@ internal sealed class NeuralSplitDataset
 
 internal sealed class NeuralTuneSummary
 {
+    public required bool HasValidation { get; init; }
+    public required bool Improved { get; init; }
     public required double BestTau { get; init; }
     public required bool BestUseLnF { get; init; }
     public required double BaseValNll { get; init; }
@@ -5322,98 +5431,151 @@ internal sealed class NeuralTuneSummary
 
 internal static class NeuralHeadFineTuner
 {
-    // Extract frozen 6-layer StripedLM hidden vectors once in parallel across all
-    // relevant messages for `lang` ("en" + "mixed" or "cs" + "mixed").
+    private readonly record struct ParsedSubSegment(int[] Ids, byte[] ExtFlags);
+
+    private sealed class ParsedMessageTokens
+    {
+        public required CleanedMessage Msg { get; init; }
+        public required int? BosTarget { get; init; }
+        public required bool BosIsExt { get; init; }
+        public required ParsedSubSegment[] SubSegments { get; init; }
+        public required int[] AllNonBosTargets { get; init; }
+        public required byte[] AllNonBosIsExt { get; init; }
+        public int[]? ScheduledLocalPositions { get; set; }
+    }
+
+    internal static int[] BuildStridedIndices(int nPos, int count, int stepIndex = 0)
+    {
+        if (nPos <= 0 || count <= 0) return [];
+        if (nPos <= count)
+        {
+            var all = new int[nPos];
+            for (int i = 0; i < nPos; i++) all[i] = i;
+            return all;
+        }
+
+        var indices = new int[count];
+        double step = (double)nPos / count;
+        double phase = stepIndex <= 0
+            ? 0.5
+            : (0.5 + ((stepIndex % 1048576) * 0.6180339887498949)) % 1.0;
+        for (int k = 0; k < count; k++)
+        {
+            int idx = (int)Math.Floor((k + phase) * step);
+            indices[k] = Math.Clamp(idx, 0, nPos - 1);
+        }
+        return indices;
+    }
+
+    // Tokenize, pre-schedule bounded chronological positions per split, and run the
+    // frozen 6-layer StripedLM backbone only on scheduled positions for `lang`.
     public static HiddenCorpus ExtractHiddenCorpus(
         MiniLmTemplate baseTemplate,
         StaticAssets staticAssets,
-        IReadOnlyList<CleanedMessage> primaryMessages,
-        IReadOnlyList<CleanedMessage> mixedMessages,
+        IReadOnlyList<CleanedMessage> subTrainPrimary,
+        IReadOnlyList<CleanedMessage> valPrimary,
+        IReadOnlyList<CleanedMessage> test10Primary,
+        IReadOnlyList<CleanedMessage> subTrainMixed,
+        IReadOnlyList<CleanedMessage> valMixed,
+        IReadOnlyList<CleanedMessage> test10Mixed,
         string lang,
-        double halfLifeDays)
+        double halfLifeDays,
+        int maxPositions,
+        bool keepHoldout)
     {
         int langIdx = lang == "cs" ? 1 : 0;
-        var allMsgs = new List<CleanedMessage>(primaryMessages.Count + mixedMessages.Count);
-        allMsgs.AddRange(primaryMessages);
-        allMsgs.AddRange(mixedMessages);
+        int cap = Math.Max(1, maxPositions);
 
         // Compute exact [<bos>] hidden state once.
         var bosLm = new MiniLmInstance(baseTemplate);
         bosLm.StepAt(0, baseTemplate.BosId);
         float[] bosXHat = bosLm.XHatLast.ToArray();
 
-        var records = new MessageHiddenRecord?[allMsgs.Count];
+        (IReadOnlyList<CleanedMessage> Primary, IReadOnlyList<CleanedMessage> Mixed, int Budget)[] splitSpecs = keepHoldout
+            ?
+            [
+                (subTrainPrimary, subTrainMixed, cap),
+                (valPrimary, valMixed, Math.Min(cap, 12000)),
+            ]
+            :
+            [
+                (subTrainPrimary, subTrainMixed, cap),
+                (valPrimary, valMixed, Math.Min(cap, 12000)),
+                (test10Primary, test10Mixed, Math.Max(1024, (cap + 8) / 9)),
+            ];
+
+        var allParsed = new List<ParsedMessageTokens>();
+
+        foreach (var (primarySlice, mixedSlice, budget) in splitSpecs)
+        {
+            var splitMsgs = new List<CleanedMessage>(primarySlice.Count + mixedSlice.Count);
+            splitMsgs.AddRange(primarySlice);
+            splitMsgs.AddRange(mixedSlice);
+            if (splitMsgs.Count == 0) continue;
+
+            // Match BuildSplitDataset chronological ordering (oldest -> newest) so strided
+            // backbone scheduling spans the full temporal distribution up to the newest tail.
+            splitMsgs.Sort((a, b) =>
+            {
+                int c = a.TsSeconds.CompareTo(b.TsSeconds);
+                return c != 0 ? c : a.OrderIndex.CompareTo(b.OrderIndex);
+            });
+
+            var parsedSplit = new ParsedMessageTokens?[splitMsgs.Count];
+            Parallel.For(0, splitMsgs.Count, i =>
+            {
+                parsedSplit[i] = ParseMessageTokens(splitMsgs[i], baseTemplate, staticAssets, lang, langIdx);
+            });
+
+            var activeSplit = new List<ParsedMessageTokens>(splitMsgs.Count);
+            long splitNonBosTotal = 0;
+            for (int i = 0; i < parsedSplit.Length; i++)
+            {
+                if (parsedSplit[i] is { } pm)
+                {
+                    activeSplit.Add(pm);
+                    splitNonBosTotal += pm.AllNonBosTargets.Length;
+                }
+            }
+
+            ScheduleSplitPositions(activeSplit, splitNonBosTotal, budget);
+            allParsed.AddRange(activeSplit);
+        }
+
+        var records = new MessageHiddenRecord[allParsed.Count];
 
         Parallel.For(
             0,
-            allMsgs.Count,
+            allParsed.Count,
             () => new MiniLmInstance(baseTemplate),
-            (mIdx, _, localLm) =>
+            (idx, _, localLm) =>
             {
-                var msg = allMsgs[mIdx];
-                int D = baseTemplate.Dim;
-                int maxBlock = baseTemplate.Block;
-                var bosTargets = new List<int>(msg.Segments.Length);
-                var bosIsExt = new List<byte>(msg.Segments.Length);
-                var positions = new List<ExtractedPosition>(16);
+                var pm = allParsed[idx];
+                ExtractedPosition[] extracted = pm.ScheduledLocalPositions is { Length: > 0 } sched
+                    ? ExtractScheduledPositions(localLm, pm.SubSegments, sched, baseTemplate.Dim, baseTemplate.Block)
+                    : [];
 
-                foreach (string[] seg in msg.Segments)
+                records[idx] = new MessageHiddenRecord
                 {
-                    if (seg.Length == 0) continue;
-
-                    // For mixed messages, skip segments belonging predominantly to the other language
-                    // so foreign sentences do not artificially inflate <unk> (ID = 0).
-                    if (msg.Lang == "mixed")
-                    {
-                        bool segCs = PersonalModelBuilder.ClassifySegmentIsCzech("mixed", seg, staticAssets);
-                        if ((lang == "cs") != segCs) continue;
-                    }
-
-                    // Convert segment tokens into target IDs (0 = <unk>, 1..NWords = neural vocab).
-                    var segIds = new List<int>(seg.Length);
-                    var segExtFlags = new List<bool>(seg.Length);
-                    foreach (string rawTok in seg)
-                    {
-                        if (!StringFolding.IsValidWord(rawTok))
-                        {
-                            // Break sub-segment cleanly if an invalid token appeared.
-                            FlushSubSegment(localLm, segIds, segExtFlags, bosTargets, bosIsExt, positions, D, maxBlock);
-                            segIds.Clear();
-                            segExtFlags.Clear();
-                            continue;
-                        }
-                        string low = rawTok.ToLowerInvariant();
-                        int tid = baseTemplate.ResolveWordId(low);
-                        bool isExtTail = tid == 0 && staticAssets.IsKnownWordInLang(langIdx, low);
-                        segIds.Add(tid);
-                        segExtFlags.Add(isExtTail);
-                    }
-
-                    FlushSubSegment(localLm, segIds, segExtFlags, bosTargets, bosIsExt, positions, D, maxBlock);
-                }
-
-                if (bosTargets.Count > 0 || positions.Count > 0)
-                {
-                    records[mIdx] = new MessageHiddenRecord
-                    {
-                        OrderIndex = msg.OrderIndex,
-                        TsSeconds = msg.TsSeconds,
-                        HasTimestamp = msg.HasTimestamp,
-                        BaseMsgWeight = msg.Weight,
-                        BosTargets = bosTargets.ToArray(),
-                        BosUnkIsExt = bosIsExt.ToArray(),
-                        NonBosPositions = positions.ToArray(),
-                    };
-                }
+                    OrderIndex = pm.Msg.OrderIndex,
+                    TsSeconds = pm.Msg.TsSeconds,
+                    HasTimestamp = pm.Msg.HasTimestamp,
+                    BaseMsgWeight = pm.Msg.Weight,
+                    BosTarget = pm.BosTarget,
+                    BosIsExt = pm.BosIsExt,
+                    AllNonBosTargets = pm.AllNonBosTargets,
+                    AllNonBosIsExt = pm.AllNonBosIsExt,
+                    NonBosPositions = extracted,
+                };
                 return localLm;
             },
             _ => { });
 
-        var dict = new Dictionary<int, MessageHiddenRecord>(allMsgs.Count);
+        var dict = new Dictionary<int, MessageHiddenRecord>(records.Length);
         for (int i = 0; i < records.Length; i++)
         {
-            if (records[i] is { } rec)
-                dict[rec.OrderIndex] = rec;
+            var rec = records[i];
+            dict[rec.OrderIndex] = rec;
         }
 
         return new HiddenCorpus
@@ -5425,57 +5587,227 @@ internal static class NeuralHeadFineTuner
         };
     }
 
-    private static void FlushSubSegment(
+    private static ParsedMessageTokens? ParseMessageTokens(
+        CleanedMessage msg,
+        MiniLmTemplate baseTemplate,
+        StaticAssets staticAssets,
+        string lang,
+        int langIdx)
+    {
+        int? bosTarget = null;
+        bool bosIsExt = false;
+        var subSegments = new List<ParsedSubSegment>(msg.Segments.Length);
+        var allNonBosTargets = new List<int>(16);
+        var allNonBosIsExt = new List<byte>(16);
+
+        var curIds = new List<int>(16);
+        var curExt = new List<byte>(16);
+
+        void FlushCurrent()
+        {
+            if (curIds.Count == 0) return;
+            if (curIds.Count >= 2)
+            {
+                subSegments.Add(new ParsedSubSegment(curIds.ToArray(), curExt.ToArray()));
+                for (int t = 1; t < curIds.Count; t++)
+                {
+                    allNonBosTargets.Add(curIds[t]);
+                    allNonBosIsExt.Add(curExt[t]);
+                }
+            }
+            curIds.Clear();
+            curExt.Clear();
+        }
+
+        for (int sIdx = 0; sIdx < msg.Segments.Length; sIdx++)
+        {
+            string[] seg = msg.Segments[sIdx];
+            if (seg.Length == 0) continue;
+
+            // For mixed messages, skip segments belonging predominantly to the other language
+            // so foreign sentences do not artificially inflate <unk> (ID = 0).
+            if (msg.Lang == "mixed")
+            {
+                bool segCs = PersonalModelBuilder.ClassifySegmentIsCzech("mixed", seg, staticAssets);
+                if ((lang == "cs") != segCs) continue;
+            }
+
+            curIds.Clear();
+            curExt.Clear();
+
+            for (int tIdx = 0; tIdx < seg.Length; tIdx++)
+            {
+                string rawTok = seg[tIdx];
+                if (!StringFolding.IsValidWord(rawTok))
+                {
+                    FlushCurrent();
+                    continue;
+                }
+
+                string low = rawTok.ToLowerInvariant();
+                int tid = baseTemplate.ResolveWordId(low);
+                byte isExtTail = (tid == 0 && staticAssets.IsKnownWordInLang(langIdx, low)) ? (byte)1 : (byte)0;
+
+                // True [<bos>] target applies ONLY to the very first token of the first segment
+                // (sIdx == 0 && tIdx == 0), matching PersonalModelBuilder's SENT_START rule.
+                if (sIdx == 0 && tIdx == 0)
+                {
+                    bosTarget = tid;
+                    bosIsExt = isExtTail != 0;
+                }
+
+                curIds.Add(tid);
+                curExt.Add(isExtTail);
+            }
+
+            FlushCurrent();
+        }
+
+        if (bosTarget is null && allNonBosTargets.Count == 0)
+            return null;
+
+        return new ParsedMessageTokens
+        {
+            Msg = msg,
+            BosTarget = bosTarget,
+            BosIsExt = bosIsExt,
+            SubSegments = subSegments.ToArray(),
+            AllNonBosTargets = allNonBosTargets.ToArray(),
+            AllNonBosIsExt = allNonBosIsExt.ToArray(),
+        };
+    }
+
+    private static void ScheduleSplitPositions(
+        List<ParsedMessageTokens> activeSplit,
+        long splitNonBosTotal,
+        int budget)
+    {
+        if (splitNonBosTotal <= 0 || budget <= 0) return;
+
+        if (splitNonBosTotal <= budget)
+        {
+            foreach (var pm in activeSplit)
+            {
+                int n = pm.AllNonBosTargets.Length;
+                if (n <= 0) continue;
+                var all = new int[n];
+                for (int i = 0; i < n; i++) all[i] = i;
+                pm.ScheduledLocalPositions = all;
+            }
+            return;
+        }
+
+        int keep = budget;
+        double step = (double)splitNonBosTotal / keep;
+        int msgIdx = 0;
+        long msgBase = 0;
+        var curList = new List<int>();
+
+        for (int k = 0; k < keep; k++)
+        {
+            long globalPick = Math.Clamp((long)Math.Floor((k + 0.5) * step), 0L, splitNonBosTotal - 1L);
+            while (msgIdx < activeSplit.Count &&
+                   globalPick >= msgBase + activeSplit[msgIdx].AllNonBosTargets.Length)
+            {
+                if (curList.Count > 0)
+                {
+                    activeSplit[msgIdx].ScheduledLocalPositions = curList.ToArray();
+                    curList.Clear();
+                }
+                msgBase += activeSplit[msgIdx].AllNonBosTargets.Length;
+                msgIdx++;
+            }
+
+            if (msgIdx >= activeSplit.Count) break;
+            int localPick = (int)(globalPick - msgBase);
+            if (curList.Count == 0 || curList[^1] != localPick)
+                curList.Add(localPick);
+        }
+
+        if (msgIdx < activeSplit.Count && curList.Count > 0)
+            activeSplit[msgIdx].ScheduledLocalPositions = curList.ToArray();
+    }
+
+    private static ExtractedPosition[] ExtractScheduledPositions(
         MiniLmInstance lm,
-        List<int> segIds,
-        List<bool> segExtFlags,
-        List<int> bosTargets,
-        List<byte> bosIsExt,
-        List<ExtractedPosition> positions,
+        ParsedSubSegment[] subSegments,
+        int[] scheduledLocalIndices,
         int dim,
         int maxBlock)
     {
-        int m = segIds.Count;
-        if (m == 0) return;
-
-        // Position 0: [<bos>] -> segIds[0].
-        bosTargets.Add(segIds[0]);
-        bosIsExt.Add(segExtFlags[0] ? (byte)1 : (byte)0);
-        if (m == 1) return;
-
-        // Run causal steps across non-overlapping / strided windows up to Block (48).
+        var positions = new List<ExtractedPosition>(scheduledLocalIndices.Length);
+        int schedPtr = 0;
+        int subNonBosOffset = 0;
         int maxCtx = maxBlock - 1;
-        int start = 0;
-        int emittedUpTo = 1; // target index 0 already handled by BOS
+        int winStride = Math.Max(1, maxBlock >> 2);
 
-        while (emittedUpTo < m)
+        for (int s = 0; s < subSegments.Length && schedPtr < scheduledLocalIndices.Length; s++)
         {
-            int end = Math.Min(m, start + maxCtx + 1);
-            lm.ResetCache();
-            lm.StepAt(0, lm.T.BosId);
+            int[] segIds = subSegments[s].Ids;
+            byte[] segExt = subSegments[s].ExtFlags;
+            int m = segIds.Length;
+            int subNonBosCount = m - 1;
+            if (subNonBosCount <= 0) continue;
 
-            // Within window [start .. end - 1], step through context tokens to predict targets >= emittedUpTo.
-            int winLen = end - start;
-            for (int localIdx = 1; localIdx < winLen; localIdx++)
+            if (scheduledLocalIndices[schedPtr] >= subNonBosOffset + subNonBosCount)
             {
-                int prevTokId = segIds[start + localIdx - 1];
-                lm.StepAt(localIdx, prevTokId);
-
-                int globalTargetIdx = start + localIdx;
-                if (globalTargetIdx >= emittedUpTo)
-                {
-                    var halfVec = new Half[dim];
-                    for (int d = 0; d < dim; d++)
-                        halfVec[d] = (Half)lm.XHatLast[d];
-                    positions.Add(new ExtractedPosition(halfVec, segIds[globalTargetIdx], segExtFlags[globalTargetIdx]));
-                }
+                subNonBosOffset += subNonBosCount;
+                continue;
             }
 
-            emittedUpTo = end;
-            if (end >= m) break;
-            int stride = Math.Max(1, maxBlock >> 2);
-            start += stride;
+            int start = 0;
+            int emittedUpTo = 1;
+            while (emittedUpTo < m && schedPtr < scheduledLocalIndices.Length)
+            {
+                int end = Math.Min(m, start + maxCtx + 1);
+                int winMaxLocalNonBos = subNonBosOffset + (end - 2);
+
+                if (scheduledLocalIndices[schedPtr] <= winMaxLocalNonBos)
+                {
+                    int peek = schedPtr;
+                    while (peek + 1 < scheduledLocalIndices.Length &&
+                           scheduledLocalIndices[peek + 1] <= winMaxLocalNonBos)
+                    {
+                        peek++;
+                    }
+
+                    int maxGlobalTargetNeeded = (scheduledLocalIndices[peek] - subNonBosOffset) + 1;
+                    int maxLocalStep = maxGlobalTargetNeeded - start;
+
+                    lm.ResetCache();
+                    lm.StepAt(0, lm.T.BosId);
+
+                    for (int localIdx = 1; localIdx <= maxLocalStep; localIdx++)
+                    {
+                        int prevTokId = segIds[start + localIdx - 1];
+                        lm.StepAt(localIdx, prevTokId);
+
+                        int globalTargetIdx = start + localIdx;
+                        if (globalTargetIdx >= emittedUpTo &&
+                            schedPtr <= peek &&
+                            (subNonBosOffset + globalTargetIdx - 1) == scheduledLocalIndices[schedPtr])
+                        {
+                            var halfVec = new Half[dim];
+                            for (int d = 0; d < dim; d++)
+                                halfVec[d] = (Half)lm.XHatLast[d];
+                            positions.Add(new ExtractedPosition(
+                                halfVec,
+                                segIds[globalTargetIdx],
+                                segExt[globalTargetIdx] != 0));
+                            schedPtr++;
+                        }
+                    }
+                }
+
+                emittedUpTo = end;
+                if (end >= m) break;
+                start += winStride;
+            }
+
+            subNonBosOffset += subNonBosCount;
         }
+
+        return positions.ToArray();
     }
 
     private static NeuralSplitDataset BuildSplitDataset(
@@ -5522,7 +5854,7 @@ internal static class NeuralHeadFineTuner
         double nonBosTotal = 0.0;
         double unkExtWeight = 0.0;
         double unkOovWeight = 0.0;
-        long totalNonBosCount = 0;
+        int totalExtractedCount = 0;
 
         var recWeights = new double[recs.Count];
         for (int i = 0; i < recs.Count; i++)
@@ -5534,55 +5866,65 @@ internal static class NeuralHeadFineTuner
             double w = r.BaseMsgWeight * recFactor;
             recWeights[i] = w;
 
-            for (int b = 0; b < r.BosTargets.Length; b++)
+            if (r.BosTarget is int bosTid)
             {
-                int tid = r.BosTargets[b];
-                bosWeights[tid] += w;
-                allWeights[tid] += w;
+                bosWeights[bosTid] += w;
+                allWeights[bosTid] += w;
                 bosTotal += w;
+                if (bosTid == 0)
+                {
+                    if (r.BosIsExt) unkExtWeight += w;
+                    else unkOovWeight += w;
+                }
+            }
+
+            for (int t = 0; t < r.AllNonBosTargets.Length; t++)
+            {
+                int tid = r.AllNonBosTargets[t];
+                allWeights[tid] += w;
+                nonBosTotal += w;
                 if (tid == 0)
                 {
-                    if (r.BosUnkIsExt[b] != 0) unkExtWeight += w;
+                    if (r.AllNonBosIsExt[t] != 0) unkExtWeight += w;
                     else unkOovWeight += w;
                 }
             }
 
-            foreach (var p in r.NonBosPositions)
-            {
-                allWeights[p.TargetId] += w;
-                nonBosTotal += w;
-                totalNonBosCount++;
-                if (p.TargetId == 0)
-                {
-                    if (p.IsExtTailUnk) unkExtWeight += w;
-                    else unkOovWeight += w;
-                }
-            }
+            totalExtractedCount += r.NonBosPositions.Length;
         }
 
-        // Collect up to maxPositions non-BOS positions (uniformly strided across chronological order
-        // when totalNonBosCount > maxPositions, preserving full temporal distribution).
-        int keepCount = (int)Math.Min(totalNonBosCount, Math.Max(1, maxPositions));
+        // Collect up to maxPositions extracted non-BOS positions (uniformly strided across
+        // chronological order when combining splits, preserving the full temporal tail).
+        int keepCap = Math.Max(1, maxPositions);
+        int[] selectedIndices = BuildStridedIndices(totalExtractedCount, Math.Min(totalExtractedCount, keepCap), stepIndex: 0);
+        int keepCount = selectedIndices.Length;
         var posXHats = new float[keepCount * dim];
         var posTargets = new int[keepCount];
         var posWeights = new float[keepCount];
 
         int written = 0;
-        if (totalNonBosCount > 0)
+        if (keepCount > 0)
         {
-            double step = totalNonBosCount <= keepCount ? 1.0 : (double)totalNonBosCount / keepCount;
-            double nextPick = 0.0;
-            long cursor = 0;
+            int cursor = 0;
             double keptWeightSum = 0.0;
 
             for (int i = 0; i < recs.Count && written < keepCount; i++)
             {
                 var r = recs[i];
-                float w = (float)recWeights[i];
-                foreach (var p in r.NonBosPositions)
+                int rLen = r.NonBosPositions.Length;
+                if (rLen == 0) continue;
+                if (selectedIndices[written] >= cursor + rLen)
                 {
-                    if (cursor == (long)nextPick && written < keepCount)
+                    cursor += rLen;
+                    continue;
+                }
+
+                float w = (float)recWeights[i];
+                for (int j = 0; j < rLen; j++)
+                {
+                    if (written < keepCount && cursor == selectedIndices[written])
                     {
+                        var p = r.NonBosPositions[j];
                         int dstOff = written * dim;
                         Half[] srcH = p.XHat;
                         for (int d = 0; d < dim; d++)
@@ -5591,7 +5933,6 @@ internal static class NeuralHeadFineTuner
                         posWeights[written] = w;
                         keptWeightSum += w;
                         written++;
-                        nextPick += step;
                     }
                     cursor++;
                 }
@@ -5648,12 +5989,16 @@ internal static class NeuralHeadFineTuner
         var subTrainDs = BuildSplitDataset(baseTemplate, corpus, subTrainPrimary, subTrainMixed, maxPositions);
         var valDs = BuildSplitDataset(baseTemplate, corpus, valPrimary, valMixed, Math.Min(maxPositions, 12000));
 
-        if (subTrainDs.AllTotalWeight <= 0.0)
+        // Require both non-empty training and non-empty chronological validation slices;
+        // never tune hyperparameters or report validation NLL on training data.
+        if (subTrainDs.AllTotalWeight <= 0.0 || valDs.AllTotalWeight <= 0.0)
         {
             return new NeuralTuneSummary
             {
-                BestTau = 15.0,
-                BestUseLnF = true,
+                HasValidation = false,
+                Improved = false,
+                BestTau = tauGrid[tauGrid.Length / 2],
+                BestUseLnF = false,
                 BaseValNll = 0.0,
                 BestValNll = 0.0,
                 BestBiasOnlyValNll = 0.0,
@@ -5664,15 +6009,11 @@ internal static class NeuralHeadFineTuner
             };
         }
 
-        var evalDs = valDs.AllTotalWeight > 0.0 ? valDs : subTrainDs;
-
         // Precompute frozen base dot products E @ (g0 * xHat) once on subTrain (up to 1536 strided positions)
-        // and evalDs (up to 1536 strided positions) so the entire L2 tauGrid sweep runs via exact diagonal
+        // and valDs (up to 1536 strided positions) so the entire L2 tauGrid sweep runs via exact diagonal
         // Newton-Raphson with zero repeated 128-dim matrix multiplications!
         var cachedTrainDots = PrecomputeBaseDots(baseTemplate, subTrainDs, maxCachedPos: 1536);
-        var cachedEvalDots = ReferenceEquals(evalDs, subTrainDs)
-            ? cachedTrainDots
-            : PrecomputeBaseDots(baseTemplate, evalDs, maxCachedPos: 1536);
+        var cachedEvalDots = PrecomputeBaseDots(baseTemplate, valDs, maxCachedPos: 1536);
 
         double baseValNll = EvaluateCachedDotsNll(cachedEvalDots, baseTemplate.HeadBias);
         double bestBiasOnlyVal = baseValNll;
@@ -5696,57 +6037,64 @@ internal static class NeuralHeadFineTuner
         // from bestBiasOnlyVec, and compare against bias-only on the exact same validation set.
         var (jointBias, jointLnF) = OptimizeHead(baseTemplate, subTrainDs, bestTau, tuneLnF: true, steps, warmBias: bestBiasOnlyVec);
         QuantizeRoundFp16InPlace(jointBias);
-        double bestBiasLnFVal = EvaluateDatasetNll(baseTemplate, evalDs, jointBias, jointLnF, maxEvalPos: 1536);
+        double bestBiasLnFVal = EvaluateDatasetNll(baseTemplate, valDs, jointBias, jointLnF, maxEvalPos: 1536);
 
         // Ensure baseValNll is measured on the exact same EvaluateDatasetNll grid for apples-to-apples comparison.
-        baseValNll = EvaluateDatasetNll(baseTemplate, evalDs, baseTemplate.HeadBias, baseTemplate.LnF, maxEvalPos: 1536);
-        bestBiasOnlyVal = EvaluateDatasetNll(baseTemplate, evalDs, bestBiasOnlyVec, baseTemplate.LnF, maxEvalPos: 1536);
+        baseValNll = EvaluateDatasetNll(baseTemplate, valDs, baseTemplate.HeadBias, baseTemplate.LnF, maxEvalPos: 1536);
+        bestBiasOnlyVal = EvaluateDatasetNll(baseTemplate, valDs, bestBiasOnlyVec, baseTemplate.LnF, maxEvalPos: 1536);
 
         bool bestUseLnF = bestBiasLnFVal < bestBiasOnlyVal - 1e-5;
         double bestOverallVal = bestUseLnF ? bestBiasLnFVal : bestBiasOnlyVal;
-        float[] bestSubBias = bestUseLnF ? jointBias : bestBiasOnlyVec;
-        float[] bestSubLnF = bestUseLnF ? jointLnF : baseTemplate.LnF.ToArray();
-
-        if (bestOverallVal >= baseValNll - 1e-6)
-        {
-            bestOverallVal = baseValNll;
-            bestSubBias = baseTemplate.HeadBias.ToArray();
-            bestSubLnF = baseTemplate.LnF.ToArray();
-        }
+        bool improved = bestOverallVal < baseValNll - 1e-6;
 
         double subspace128Val = benchHeads
-            ? EvaluateSubspace128Adapter(baseTemplate, subTrainDs, evalDs, bestBiasOnlyVec, bestTau, Math.Min(steps, 14))
+            ? EvaluateSubspace128Adapter(baseTemplate, subTrainDs, valDs, bestBiasOnlyVec, bestTau, Math.Min(steps, 14), maxEvalPos: 1536)
             : 0.0;
 
-        var valCheckTemplate = baseTemplate.WithUpdatedHead(
-            bestSubBias,
-            bestSubLnF,
-            subTrainDs.CalibratedUnkTailMass,
-            subTrainDs.ExtShareInUnk);
-
-        var train90Ds = BuildSplitDataset(baseTemplate, corpus, train90Primary, train90Mixed, maxPositions);
+        MiniLmTemplate valCheckTemplate;
         MiniLmTemplate train90Template;
-        if (bestOverallVal < baseValNll - 1e-6 && train90Ds.AllTotalWeight > 0.0)
+
+        if (!improved)
         {
-            var tr90Dots = PrecomputeBaseDots(baseTemplate, train90Ds, maxCachedPos: 1536);
-            float[] tr90WarmBias = SolveBiasNewtonCached(baseTemplate.HeadBias, train90Ds, tr90Dots, bestTau, newtonSteps: 8);
-            if (bestUseLnF)
-            {
-                var (tr90Bias, tr90LnF) = OptimizeHead(baseTemplate, train90Ds, bestTau, tuneLnF: true, steps, warmBias: tr90WarmBias);
-                train90Template = baseTemplate.WithUpdatedHead(tr90Bias, tr90LnF, train90Ds.CalibratedUnkTailMass, train90Ds.ExtShareInUnk);
-            }
-            else
-            {
-                train90Template = baseTemplate.WithUpdatedHead(tr90WarmBias, baseTemplate.LnF, train90Ds.CalibratedUnkTailMass, train90Ds.ExtShareInUnk);
-            }
+            bestOverallVal = baseValNll;
+            valCheckTemplate = baseTemplate;
+            train90Template = baseTemplate;
         }
         else
         {
-            train90Template = baseTemplate;
+            float[] bestSubBias = bestUseLnF ? jointBias : bestBiasOnlyVec;
+            float[] bestSubLnF = bestUseLnF ? jointLnF : baseTemplate.LnF.ToArray();
+            valCheckTemplate = baseTemplate.WithUpdatedHead(
+                bestSubBias,
+                bestSubLnF,
+                subTrainDs.CalibratedUnkTailMass,
+                subTrainDs.ExtShareInUnk);
+
+            var train90Ds = BuildSplitDataset(baseTemplate, corpus, train90Primary, train90Mixed, maxPositions);
+            if (train90Ds.AllTotalWeight > 0.0)
+            {
+                var tr90Dots = PrecomputeBaseDots(baseTemplate, train90Ds, maxCachedPos: 1536);
+                float[] tr90WarmBias = SolveBiasNewtonCached(baseTemplate.HeadBias, train90Ds, tr90Dots, bestTau, newtonSteps: 8);
+                if (bestUseLnF)
+                {
+                    var (tr90Bias, tr90LnF) = OptimizeHead(baseTemplate, train90Ds, bestTau, tuneLnF: true, steps, warmBias: tr90WarmBias);
+                    train90Template = baseTemplate.WithUpdatedHead(tr90Bias, tr90LnF, train90Ds.CalibratedUnkTailMass, train90Ds.ExtShareInUnk);
+                }
+                else
+                {
+                    train90Template = baseTemplate.WithUpdatedHead(tr90WarmBias, baseTemplate.LnF, train90Ds.CalibratedUnkTailMass, train90Ds.ExtShareInUnk);
+                }
+            }
+            else
+            {
+                train90Template = baseTemplate;
+            }
         }
 
         return new NeuralTuneSummary
         {
+            HasValidation = true,
+            Improved = improved,
             BestTau = bestTau,
             BestUseLnF = bestUseLnF,
             BaseValNll = baseValNll,
@@ -5764,19 +6112,21 @@ internal static class NeuralHeadFineTuner
         HiddenCorpus corpus,
         IReadOnlyList<CleanedMessage> allPrimary,
         IReadOnlyList<CleanedMessage> allMixed,
-        double tau,
-        bool useLnF,
+        NeuralTuneSummary tune,
         int maxPositions,
         int steps)
     {
+        if (!tune.HasValidation || !tune.Improved)
+            return baseTemplate;
+
         var allDs = BuildSplitDataset(baseTemplate, corpus, allPrimary, allMixed, maxPositions);
         if (allDs.AllTotalWeight <= 0.0) return baseTemplate;
         var allDots = PrecomputeBaseDots(baseTemplate, allDs, maxCachedPos: 1536);
-        float[] warmBias = SolveBiasNewtonCached(baseTemplate.HeadBias, allDs, allDots, tau, newtonSteps: 8);
-        if (!useLnF)
+        float[] warmBias = SolveBiasNewtonCached(baseTemplate.HeadBias, allDs, allDots, tune.BestTau, newtonSteps: 8);
+        if (!tune.BestUseLnF)
             return baseTemplate.WithUpdatedHead(warmBias, baseTemplate.LnF, allDs.CalibratedUnkTailMass, allDs.ExtShareInUnk);
 
-        var (bias, lnF) = OptimizeHead(baseTemplate, allDs, tau, tuneLnF: true, steps, warmBias: warmBias);
+        var (bias, lnF) = OptimizeHead(baseTemplate, allDs, tune.BestTau, tuneLnF: true, steps, warmBias: warmBias);
         return baseTemplate.WithUpdatedHead(bias, lnF, allDs.CalibratedUnkTailMass, allDs.ExtShareInUnk);
     }
 
@@ -5814,20 +6164,18 @@ internal static class NeuralHeadFineTuner
             ComputeDotsOnly(emb, V, D, hBos, bosDots);
         }
 
-        int count = Math.Min(ds.NPos, maxCachedPos);
+        int[] indices = BuildStridedIndices(ds.NPos, Math.Min(ds.NPos, maxCachedPos), stepIndex: 0);
+        int count = indices.Length;
         var posDots = new Half[count * V];
         var posTargets = new int[count];
         var posWeights = new float[count];
 
         if (count > 0)
         {
-            int stride = ds.NPos <= count ? 1 : Math.Max(1, ds.NPos / count);
             double wSum = 0.0;
-            var indices = new int[count];
             for (int k = 0; k < count; k++)
             {
-                int idx = Math.Min(ds.NPos - 1, k * stride);
-                indices[k] = idx;
+                int idx = indices[k];
                 posTargets[k] = ds.PosTargets[idx];
                 posWeights[k] = ds.PosWeights[idx];
                 wSum += ds.PosWeights[idx];
@@ -6054,40 +6402,25 @@ internal static class NeuralHeadFineTuner
     }
 
     // L2-anchored output head optimizer (HeadBias[VOut] + optional LnF[Dim]) using
-    // warm-start followed by multi-threaded SIMD Adam steps.
+    // Newton-Raphson warm-start followed by multi-threaded SIMD Adam steps.
     private static (float[] Bias, float[] LnF) OptimizeHead(
         MiniLmTemplate baseT,
         NeuralSplitDataset ds,
         double tauB,
         bool tuneLnF,
         int steps,
-        float[]? warmBias = null)
+        float[] warmBias)
     {
         int V = baseT.VOut;
         int D = baseT.Dim;
         float[] b0 = baseT.HeadBias;
         float[] g0 = baseT.LnF;
 
-        float[] b = warmBias is not null ? warmBias.ToArray() : b0.ToArray();
+        float[] b = warmBias.ToArray();
         float[] g = g0.ToArray();
 
         if (ds.AllTotalWeight <= 0.0)
             return (b, g);
-
-        if (warmBias is null)
-        {
-            int sampleCap = Math.Min(ds.NPos, 1536);
-            double[] expectedCounts0 = ComputeExpectedCountsSample(baseT.DequantOutEmb, V, D, b0, g0, ds, sampleCap);
-            for (int v = 0; v < V; v++)
-            {
-                double obs = ds.AllTargetWeights[v];
-                double exp0 = expectedCounts0[v];
-                double step0 = obs >= exp0
-                    ? Math.Log((obs + tauB) / (exp0 + tauB))
-                    : Math.Max(-2.5, (obs - exp0) / (exp0 + tauB));
-                b[v] = (float)(b0[v] + 0.65 * Math.Clamp(step0, -3.5, 4.0));
-            }
-        }
 
         double tauG = Math.Max(20.0, tauB * 8.0);
         int batchTarget = Math.Min(ds.NPos, 1024);
@@ -6178,91 +6511,6 @@ internal static class NeuralHeadFineTuner
         return (b, g);
     }
 
-    private static double[] ComputeExpectedCountsSample(
-        float[] emb,
-        int V,
-        int D,
-        float[] b,
-        float[] g,
-        NeuralSplitDataset ds,
-        int sampleCap)
-    {
-        var expCounts = new double[V];
-        var h = new float[D];
-        var probs = new float[V];
-
-        if (ds.BosTotalWeight > 0.0)
-        {
-            for (int d = 0; d < D; d++) h[d] = ds.BosXHat[d] * g[d];
-            ForwardSoftmaxSingle(emb, V, D, b, h, probs);
-            double wBos = ds.BosTotalWeight;
-            for (int v = 0; v < V; v++) expCounts[v] += wBos * probs[v];
-        }
-
-        if (ds.NPos > 0 && sampleCap > 0)
-        {
-            int stride = Math.Max(1, ds.NPos / sampleCap);
-            var indices = new List<int>(sampleCap + 1);
-            for (int idx = 0; idx < ds.NPos && indices.Count < sampleCap; idx += stride)
-                indices.Add(idx);
-
-            object mergeLock = new();
-            double sampledWeight = 0.0;
-
-            Parallel.For(
-                0,
-                indices.Count,
-                () => (Acc: new double[V], H: new float[D], P: new float[V], WSum: 0.0),
-                (k, _, state) =>
-                {
-                    int posIdx = indices[k];
-                    float w = ds.PosWeights[posIdx];
-                    int xOff = posIdx * D;
-                    for (int d = 0; d < D; d++) state.H[d] = ds.PosXHats[xOff + d] * g[d];
-                    ForwardSoftmaxSingle(emb, V, D, b, state.H, state.P);
-                    for (int v = 0; v < V; v++) state.Acc[v] += w * state.P[v];
-                    state.WSum += w;
-                    return state;
-                },
-                state =>
-                {
-                    lock (mergeLock)
-                    {
-                        sampledWeight += state.WSum;
-                        for (int v = 0; v < V; v++) expCounts[v] += state.Acc[v];
-                    }
-                });
-
-            double trueNonBosWeight = ds.AllTotalWeight - ds.BosTotalWeight;
-            if (sampledWeight > 0.0 && trueNonBosWeight > 0.0)
-            {
-                // Rescale only the non-BOS portion to match trueNonBosWeight.
-                double scale = trueNonBosWeight / sampledWeight;
-                for (int v = 0; v < V; v++)
-                {
-                    double bosPart = ds.BosTotalWeight > 0.0 ? expCounts[v] : 0.0;
-                    // Recompute cleanly if BOS was already added:
-                }
-                if (ds.BosTotalWeight > 0.0)
-                {
-                    for (int d = 0; d < D; d++) h[d] = ds.BosXHat[d] * g[d];
-                    ForwardSoftmaxSingle(emb, V, D, b, h, probs);
-                    for (int v = 0; v < V; v++)
-                    {
-                        double bosC = ds.BosTotalWeight * probs[v];
-                        expCounts[v] = bosC + (expCounts[v] - bosC) * scale;
-                    }
-                }
-                else
-                {
-                    for (int v = 0; v < V; v++) expCounts[v] *= scale;
-                }
-            }
-        }
-
-        return expCounts;
-    }
-
     private static void AccumulateBosGradient(
         float[] emb,
         int V,
@@ -6335,13 +6583,8 @@ internal static class NeuralHeadFineTuner
         double[] outGradG)
     {
         int nPos = ds.NPos;
-        int count = Math.Min(nPos, batchTarget);
-        int stride = nPos <= count ? 1 : Math.Max(1, nPos / count);
-        int offset0 = nPos <= count ? 0 : (stepIndex * 997) % stride;
-
-        var batchIndices = new int[count];
-        for (int i = 0; i < count; i++)
-            batchIndices[i] = Math.Min(nPos - 1, offset0 + i * stride);
+        int[] batchIndices = BuildStridedIndices(nPos, Math.Min(nPos, batchTarget), stepIndex);
+        int count = batchIndices.Length;
 
         int nTiles = (count + 3) / 4;
         int vecW = Vector<float>.Count;
@@ -6610,8 +6853,9 @@ internal static class NeuralHeadFineTuner
 
         if (ds.NPos > 0)
         {
-            int count = maxEvalPos > 0 ? Math.Min(ds.NPos, maxEvalPos) : ds.NPos;
-            int stride = ds.NPos <= count ? 1 : Math.Max(1, ds.NPos / count);
+            int targetCount = maxEvalPos > 0 ? Math.Min(ds.NPos, maxEvalPos) : ds.NPos;
+            int[] indices = BuildStridedIndices(ds.NPos, targetCount, stepIndex: 0);
+            int count = indices.Length;
             double nonBosNll = 0.0;
             double sampledW = 0.0;
             object lockObj = new();
@@ -6621,7 +6865,7 @@ internal static class NeuralHeadFineTuner
                 () => (Nll: 0.0, W: 0.0, H: new float[D], P: new float[V]),
                 (k, _, st) =>
                 {
-                    int idx = Math.Min(ds.NPos - 1, k * stride);
+                    int idx = indices[k];
                     int xOff = idx * D;
                     for (int d = 0; d < D; d++) st.H[d] = ds.PosXHats[xOff + d] * g[d];
                     ForwardSoftmaxSingle(emb, V, D, b, st.H, st.P);
@@ -6656,7 +6900,8 @@ internal static class NeuralHeadFineTuner
         NeuralSplitDataset evalDs,
         float[] initBias,
         double tauB,
-        int steps)
+        int steps,
+        int maxEvalPos = 1536)
     {
         int V = baseT.VOut;
         int D = baseT.Dim;
@@ -6686,9 +6931,8 @@ internal static class NeuralHeadFineTuner
 
             if (trainDs.NPos > 0 && batchTarget > 0)
             {
-                int stride = trainDs.NPos <= batchTarget ? 1 : Math.Max(1, trainDs.NPos / batchTarget);
-                int off0 = trainDs.NPos <= batchTarget ? 0 : (step * 997) % stride;
-                int count = Math.Min(trainDs.NPos, batchTarget);
+                int[] batchIndices = BuildStridedIndices(trainDs.NPos, batchTarget, step);
+                int count = batchIndices.Length;
                 object lockObj = new();
                 double bWeight = 0.0;
 
@@ -6698,7 +6942,7 @@ internal static class NeuralHeadFineTuner
                     () => (GB: new double[V], GM: new double[D * D], H: new float[D], P: new float[V], Dh: new float[D], WSum: 0.0),
                     (k, _, st) =>
                     {
-                        int idx = Math.Min(trainDs.NPos - 1, off0 + k * stride);
+                        int idx = batchIndices[k];
                         float wk = trainDs.PosWeights[idx];
                         int yk = trainDs.PosTargets[idx];
                         ReadOnlySpan<float> xSpan = trainDs.PosXHats.AsSpan(idx * D, D);
@@ -6808,19 +7052,37 @@ internal static class NeuralHeadFineTuner
         }
         if (evalDs.NPos > 0)
         {
+            int evalCap = maxEvalPos > 0 ? Math.Min(evalDs.NPos, maxEvalPos) : evalDs.NPos;
+            int[] evalIndices = BuildStridedIndices(evalDs.NPos, evalCap, stepIndex: 0);
+            double nonBosNll = 0.0;
+            double sampledW = 0.0;
             object lockObj = new();
             Parallel.For(
                 0,
-                evalDs.NPos,
-                () => (Nll: 0.0, H: new float[D], P: new float[V]),
-                (idx, _, st) =>
+                evalIndices.Length,
+                () => (Nll: 0.0, W: 0.0, H: new float[D], P: new float[V]),
+                (k, _, st) =>
                 {
+                    int idx = evalIndices[k];
                     ApplyMat128(mat, evalDs.PosXHats.AsSpan(idx * D, D), st.H, D);
                     ForwardSoftmaxSingle(emb, V, D, b, st.H, st.P);
-                    st.Nll -= evalDs.PosWeights[idx] * Math.Log(Math.Max(1e-12, st.P[evalDs.PosTargets[idx]]));
+                    float w = evalDs.PosWeights[idx];
+                    st.Nll -= w * Math.Log(Math.Max(1e-12, st.P[evalDs.PosTargets[idx]]));
+                    st.W += w;
                     return st;
                 },
-                st => { lock (lockObj) nll += st.Nll; });
+                st =>
+                {
+                    lock (lockObj)
+                    {
+                        nonBosNll += st.Nll;
+                        sampledW += st.W;
+                    }
+                });
+
+            double trueNonBos = evalDs.AllTotalWeight - evalDs.BosTotalWeight;
+            if (sampledW > 0.0 && trueNonBos > 0.0)
+                nll += nonBosNll * (trueNonBos / sampledW);
         }
         return evalDs.AllTotalWeight > 0.0 ? nll / evalDs.AllTotalWeight : 0.0;
     }
@@ -7171,11 +7433,11 @@ internal static class ParityRunner
             personal = PersonalStore.FromJsonBytes(File.ReadAllBytes(pmPath));
         }
 
-        double personalWeight = root.TryGetProperty("personalWeight", out var pwEl) && pwEl.ValueKind == JsonValueKind.Number
+        double? personalWeightOverride = root.TryGetProperty("personalWeight", out var pwEl) && pwEl.ValueKind == JsonValueKind.Number
             ? pwEl.GetDouble()
-            : 0.30;
+            : null;
 
-        var predictor = assets.CreatePredictor(useNeural, enTpl, csTpl, personal, personalWeight);
+        var predictor = assets.CreatePredictor(useNeural, enTpl, csTpl, personal, personalWeightOverride);
 
         using var fs = new FileStream(outputJsonPath, FileMode.Create, FileAccess.Write, FileShare.None);
         using var w = new Utf8JsonWriter(fs, new JsonWriterOptions

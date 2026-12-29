@@ -1003,6 +1003,11 @@ try { neuralEnabled = localStorage.getItem(NEURAL_KEY) !== '0'; } catch {}
 let lmGen = 0;
 let loadedLmStamp = '';
 
+async function loadStockNeuralModel(lang) {
+  const lm = await loadMiniLM(`./engine/data/lm-${lang}.bin?v=${BUILD}`, { lang });
+  return { lm, personal: false };
+}
+
 async function loadOneNeuralModel(lang) {
   const saved = await getPersonalLmRecord(lang);
   if (saved?.bytes) {
@@ -1013,26 +1018,45 @@ async function loadOneNeuralModel(lang) {
       // Unreadable IndexedDB blob: fall back cleanly to the shipped stock binary.
     }
   }
-  const lm = await loadMiniLM(`./engine/data/lm-${lang}.bin?v=${BUILD}`, { lang });
-  return { lm, personal: false };
+  return loadStockNeuralModel(lang);
+}
+
+async function attachOneNeuralModel(lang, res, isCancelled) {
+  if (isCancelled()) return null;
+  if (res.personal) {
+    try {
+      const ok = await attachNeuralModels(predictor, [[lang, res.lm]], { isCancelled });
+      return ok ? res : null;
+    } catch {
+      // Stale IndexedDB personal .bin (for example, vocabFnv mismatch after a
+      // vocabulary update): fall back to stock for this language alone.
+      if (isCancelled()) return null;
+      const stockRes = await loadStockNeuralModel(lang);
+      const ok = await attachNeuralModels(predictor, [[lang, stockRes.lm]], { isCancelled });
+      return ok ? stockRes : null;
+    }
+  }
+  const ok = await attachNeuralModels(predictor, [[lang, res.lm]], { isCancelled });
+  return ok ? res : null;
 }
 
 async function loadNeuralModels({ force = false } = {}) {
   if (!neuralEnabled || (!force && document.body.dataset.neuralLm === '1')) return;
   const myGen = ++lmGen;
   const stampAtStart = readPersonalLmStamp();
+  const isCancelled = () => !neuralEnabled || myGen !== lmGen;
   lmError = '';
   try {
-    const [enRes, csRes] = await Promise.all([
+    const [enLoaded, csLoaded] = await Promise.all([
       loadOneNeuralModel('en'),
       loadOneNeuralModel('cs'),
     ]);
-    const attached = await attachNeuralModels(
-      predictor,
-      [['en', enRes.lm], ['cs', csRes.lm]],
-      { after: extReady, isCancelled: () => !neuralEnabled || myGen !== lmGen },
-    );
-    if (!attached) return;
+    await extReady;
+    if (isCancelled()) return;
+    const enRes = await attachOneNeuralModel('en', enLoaded, isCancelled);
+    if (!enRes) return;
+    const csRes = await attachOneNeuralModel('cs', csLoaded, isCancelled);
+    if (!csRes) return;
     loadedLmStamp = stampAtStart;
     document.body.dataset.neuralLmSource = enRes.personal && csRes.personal
       ? 'personal'

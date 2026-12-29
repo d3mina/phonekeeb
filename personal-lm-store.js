@@ -184,22 +184,6 @@ export async function validateAndSavePersonalLm(
   };
 }
 
-export async function deletePersonalLm(lang) {
-  let db;
-  try {
-    db = await openDb();
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).delete(lang);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB delete failed'));
-    });
-  } finally {
-    db?.close();
-  }
-  touchStamp();
-}
-
 export async function clearPersonalLms() {
   let db;
   try {

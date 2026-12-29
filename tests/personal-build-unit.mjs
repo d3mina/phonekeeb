@@ -20,10 +20,11 @@
 // Run: node tests/personal-build-unit.mjs
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import {
   Predictor,
   PersonalModel,
@@ -65,7 +66,7 @@ async function createNodePredictor({
   enBinPath = path.join(dataDir, 'lm-en.bin'),
   csBinPath = path.join(dataDir, 'lm-cs.bin'),
   personalModel = null,
-  personalWeight = 0.30,
+  personalWeight = undefined,
   useNeural = true,
 } = {}) {
   const pred = new Predictor(
@@ -73,7 +74,7 @@ async function createNodePredictor({
       { id: 'en', words: WORDS_EN, bigrams: BIGRAMS_EN, trigrams: TRIGRAMS_EN },
       { id: 'cs', words: WORDS_CS, bigrams: BIGRAMS_CS, trigrams: TRIGRAMS_CS },
     ],
-    { personalWeight },
+    personalWeight !== undefined ? { personalWeight } : {},
   );
   pred.addWords('en', WORDS_EXT_EN);
   pred.addWords('cs', WORDS_EXT_CS);
@@ -85,7 +86,9 @@ async function createNodePredictor({
     pred.setNeuralModel('en', enLm);
     pred.setNeuralModel('cs', csLm);
   }
-  if (personalModel) pred.setPersonal(personalModel, { weight: personalWeight });
+  if (personalModel) {
+    pred.setPersonal(personalModel, personalWeight !== undefined ? { weight: personalWeight } : {});
+  }
   return pred;
 }
 
@@ -492,8 +495,13 @@ try {
     JSON.stringify(Object.fromEntries(afterInvoice ?? [])),
   );
 
-  // EN/CS balancing check from report.json:
+  // EN/CS balancing and persisted weight check from report.json:
   const report = JSON.parse(readFileSync(reportPath, 'utf8'));
+  check(
+    'personal-model.json persists validation-selected weight matching report.json',
+    validatedPm.weight === Math.round(report.selectedPersonalWeight * 1000) / 1000,
+    JSON.stringify({ pmWeight: validatedPm.weight, reportWeight: report.selectedPersonalWeight }),
+  );
   check(
     '9:1 EN-to-CS volume is rebalanced to ~35..45% CS share in PersonalModel',
     report.personalModel.csBoost > 3.0
@@ -510,11 +518,11 @@ try {
     loadMiniLM(readFileSync(lmCsPersonalPath), { lang: 'cs' }),
   ]);
 
+  // Omit explicit personalWeight so both Node and C# use validatedPm.weight automatically!
   const fullNodePred = await createNodePredictor({
     enBinPath: lmEnPersonalPath,
     csBinPath: lmCsPersonalPath,
     personalModel: validatedPm,
-    personalWeight: report.selectedPersonalWeight,
   });
   check(
     'lm-en.personal.bin and lm-cs.personal.bin pass MiniLM vocabFnv checksum verification (0 extra format bytes)',
@@ -600,7 +608,6 @@ try {
       lmEnPath: lmEnPersonalPath,
       lmCsPath: lmCsPersonalPath,
       personalJsonPath: pmJsonPath,
-      personalWeight: report.selectedPersonalWeight,
       queries: parityQueries,
     }),
     'utf8',
@@ -703,6 +710,152 @@ try {
       && existsSync(path.join(standaloneDir, 'personal-work', 'lm-en.personal.bin'))
       && existsSync(path.join(standaloneDir, 'personal-work', 'lm-cs.personal.bin')),
     zeroArgRun.stderr || zeroArgRun.stdout,
+  );
+
+  // ==========================================================================
+  // Part 8: Regression tests for striding (count < NPos < 2*count), post-gap
+  //         [<bos>] hygiene, validation regression guards, and OOV trim floor
+  // ==========================================================================
+  const probeDir = path.join(tmpDir, 'regression-probe');
+  const probeOut = path.join(probeDir, 'out');
+  const probeMsgPath = path.join(probeDir, 'cleaned-messages.jsonl');
+  const probeReportPath = path.join(probeDir, 'probe-report.json');
+  const probeLines = [];
+  const baseTs = 1_750_000_000;
+
+  // 260 EN messages: ~2,200 non-BOS positions in 80% subTrain (1536 < NPos < 3072).
+  // Oldest 65% of subTrain never mention "telescope", while newest 35% of subTrain,
+  // val, and test10 repeat "check my telescope" AND carry a 2nd segment ["lantern", "signal"]
+  // plus an invalid-token gap ["hey", "bad token", "anchor", "point"].
+  for (let i = 0; i < 260; i++) {
+    const isNewestTail = i >= 135;
+    const seg0 = isNewestTail
+      ? ['hey', 'bad token', 'anchor', 'point', 'please', 'check', 'my', 'telescope', 'today', 'now']
+      : ['hello', 'we', 'should', 'review', 'the', 'schedule', 'before', 'friday', 'morning', 'team'];
+    if (i >= 180 && i < 184) seg0.push('quasarx'); // 4 sightings of unpinned recurring OOV
+    const seg1 = ['lantern', 'signal'];
+    probeLines.push(JSON.stringify({
+      ts: baseTs + i * 3600,
+      lang: 'en',
+      source: 'chat',
+      weight: 1.0,
+      segments: [seg0, seg1],
+    }));
+  }
+
+  // Only 2 CS messages -> csVal is empty (0 messages), testing empty-validation skip!
+  for (let i = 0; i < 2; i++) {
+    probeLines.push(JSON.stringify({
+      ts: baseTs + i * 3600,
+      lang: 'cs',
+      source: 'chat',
+      weight: 1.0,
+      segments: [['ahoj', 'jak', 'se', 'dneska', 'máš']],
+    }));
+  }
+
+  mkdirSync(probeDir, { recursive: true });
+  writeFileSync(probeMsgPath, `${probeLines.join('\n')}\n`, 'utf8');
+
+  const probeRun = spawnSync(
+    dotnetBin,
+    [
+      toolPath,
+      '--messages', probeMsgPath,
+      '--data-dir', dataDir,
+      '--out-dir', probeOut,
+      '--report-json', probeReportPath,
+      '--max-neural-tokens', '1800',
+      '--target-tokens', '140',
+      '--steps', '8',
+    ],
+    { encoding: 'utf8', timeout: 120_000 },
+  );
+  check('regression probe build exits cleanly', probeRun.status === 0, probeRun.stderr || probeRun.stdout);
+
+  const probeReport = JSON.parse(readFileSync(probeReportPath, 'utf8'));
+  const probePm = validatePersonalStore(readFileSync(path.join(probeOut, 'personal-model.json'), 'utf8'));
+  check(
+    'unpinned recurring OOV word ("quasarx") preserves enrollment floor >= 2 under tight --target-tokens trimming',
+    (probePm.uni.get('quasarx') ?? 0) >= 2,
+    `quasarx=${probePm.uni.get('quasarx')}, total=${probePm.total}`,
+  );
+
+  const probeEnLm = await loadMiniLM(readFileSync(path.join(probeOut, 'lm-en.personal.bin')), { lang: 'en' });
+  probeEnLm.bindVocabulary(fullNodePred.langs[0].vocabByRank, fullNodePred.langs[0].probsByRank);
+  const telescopeId = baseEnLm.w2id.get('telescope');
+  const lanternId = baseEnLm.w2id.get('lantern');
+  const anchorId = baseEnLm.w2id.get('anchor');
+  const telescopeLift = probeEnLm.headBias[telescopeId] - baseEnLm.headBias[telescopeId];
+  const lanternLift = probeEnLm.headBias[lanternId] - baseEnLm.headBias[lanternId];
+  const anchorLift = probeEnLm.headBias[anchorId] - baseEnLm.headBias[anchorId];
+  check(
+    'floating-point striding (1536 < NPos < 3072) captures newest-tail habit ("telescope")',
+    telescopeId > 0 && telescopeLift > 0.35,
+    `telescopeId=${telescopeId}, lift=${telescopeLift.toFixed(4)}`,
+  );
+  check(
+    'post-gap and 2nd-segment start tokens ("lantern", "anchor") do not train [<bos>] as message openers',
+    lanternId > 0 && anchorId > 0 && Math.abs(lanternLift) < 0.15 && Math.abs(anchorLift) < 0.15,
+    `lanternLift=${lanternLift.toFixed(4)}, anchorLift=${anchorLift.toFixed(4)}`,
+  );
+
+  // Empty CS validation slice (2 messages) must skip tuning and export unmodified stock weights.
+  const stockCsRaw = gunzipSync(readFileSync(path.join(dataDir, 'lm-cs.bin')));
+  const probeCsRaw = gunzipSync(readFileSync(path.join(probeOut, 'lm-cs.personal.bin')));
+  check(
+    '2-message language slice skips neural tuning (hasValidation=false) and exports exact stock .bin',
+    probeReport.neuralCs.hasValidation === false
+      && probeReport.neuralCs.improved === false
+      && probeReport.neuralCs.mode === 'stock'
+      && Buffer.compare(stockCsRaw, probeCsRaw) === 0,
+    JSON.stringify(probeReport.neuralCs),
+  );
+
+  // Non-improving topic-shifted validation slice without --keep-holdout must ALSO export exact stock .bin.
+  const shiftDir = path.join(tmpDir, 'shift-probe');
+  const shiftOut = path.join(shiftDir, 'out');
+  const shiftMsgPath = path.join(shiftDir, 'cleaned-messages.jsonl');
+  const shiftReportPath = path.join(shiftDir, 'shift-report.json');
+  const shiftLines = [];
+  for (let i = 0; i < 20; i++) {
+    // First 16 CS messages (subTrain) repeat "vlak" heavily so any positive head step
+    // steals softmax mass from stock top words ("to", "je", "ano", "ne") in validation [16..17].
+    const seg = i < 16
+      ? ['vlak', 'vlak', 'vlak', 'vlak', 'vlak']
+      : ['to', 'je', 'ano', 'ne'];
+    shiftLines.push(JSON.stringify({
+      ts: baseTs + i * 3600,
+      lang: 'cs',
+      source: 'chat',
+      weight: 1.0,
+      segments: [seg],
+    }));
+  }
+  mkdirSync(shiftDir, { recursive: true });
+  writeFileSync(shiftMsgPath, `${shiftLines.join('\n')}\n`, 'utf8');
+  const shiftRun = spawnSync(
+    dotnetBin,
+    [
+      toolPath,
+      '--messages', shiftMsgPath,
+      '--data-dir', dataDir,
+      '--out-dir', shiftOut,
+      '--report-json', shiftReportPath,
+      '--steps', '8',
+    ],
+    { encoding: 'utf8', timeout: 120_000 },
+  );
+  const shiftReport = JSON.parse(readFileSync(shiftReportPath, 'utf8'));
+  const shiftCsRaw = gunzipSync(readFileSync(path.join(shiftOut, 'lm-cs.personal.bin')));
+  check(
+    'non-improving validation slice without --keep-holdout preserves exact stock .bin on 100% refit',
+    shiftRun.status === 0
+      && shiftReport.neuralCs.hasValidation === true
+      && shiftReport.neuralCs.improved === false
+      && shiftReport.neuralCs.mode === 'stock'
+      && Buffer.compare(stockCsRaw, shiftCsRaw) === 0,
+    JSON.stringify(shiftReport.neuralCs),
   );
 } finally {
   rmSync(tmpDir, { recursive: true, force: true });

@@ -306,7 +306,9 @@ function makeBoostedEnPersonalBin(targetWord, boostBias = 14.0) {
 
 check('initial neural LM status on dictionary.html is stock',
   (await page.locator('#lmStatus').textContent()) === 'EN stock · CS stock'
-    && !(await page.locator('#stats').textContent()).includes('lm:personal'),
+    && !(await page.locator('#stats').textContent()).includes('lm:personal')
+    && (await page.locator('#importLmEn').getAttribute('accept')) === null
+    && (await page.locator('#importLmCs').getAttribute('accept')) === null,
   await page.locator('#lmStatus').textContent());
 
 // 9a. Invalid magic bytes rejected cleanly.
@@ -376,6 +378,46 @@ const chipsWithPersonalLm = await page.evaluate(() =>
 check('personal EN .bin headBias boost changes live keyboard suggestions ("umbrella" surfaces)',
   chipsWithPersonalLm.includes('umbrella'),
   JSON.stringify(chipsWithPersonalLm));
+
+// 9d-bis. A stale personal EN .bin in IndexedDB whose vocabFnv no longer matches
+// static vocabulary falls back to stock EN without killing valid personal CS.
+const staleFnvEnRaw = Buffer.from(gunzipSync(boostedEnGz));
+staleFnvEnRaw.writeUInt32LE((staleFnvEnRaw.readUInt32LE(28) ^ 0xdeadbeef) >>> 0, 28);
+const staleFnvEnGz = [...gzipSync(staleFnvEnRaw)];
+await page.evaluate(async (badBytes) => {
+  await new Promise((resolve, reject) => {
+    const req = indexedDB.open('phonekeeb.personalLm', 1);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction('models', 'readwrite');
+      tx.objectStore('models').put({
+        lang: 'en',
+        bytes: new Uint8Array(badBytes),
+        byteLength: badBytes.length,
+        nWords: 20479,
+        vocabFnv: 0,
+        updatedAt: Date.now(),
+      });
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => { db.close(); reject(tx.error); };
+    };
+    req.onerror = () => reject(req.error);
+  });
+}, staleFnvEnGz);
+
+await page.goto(URL + '/index.html');
+await page.waitForFunction(() => document.body.dataset.neuralLm === '1' && document.body.dataset.extWords === '1');
+await page.click('#suggestions button >> nth=0');
+const fallbackKbState = await page.evaluate(() => ({
+  neuralLm: document.body.dataset.neuralLm,
+  source: document.body.dataset.neuralLmSource,
+  chips: [...document.querySelectorAll('#suggestions button')].map((b) => b.textContent),
+}));
+check('stale vocabFnv on personal EN .bin falls back to stock EN while keeping personal CS active',
+  fallbackKbState.neuralLm === '1'
+    && fallbackKbState.source === 'personal-cs'
+    && !fallbackKbState.chips.includes('umbrella'),
+  JSON.stringify(fallbackKbState));
 
 // 9e. Reset neural .bin on dictionary.html clears IndexedDB and restores stock models on index.html.
 await page.goto(URL + '/dictionary.html');
