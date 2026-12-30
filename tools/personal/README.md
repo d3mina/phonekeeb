@@ -9,20 +9,23 @@ You can copy this entire `tools/personal/` directory anywhere outside the reposi
 ```text
 personal/
   personal.cs          Unified end-to-end runner (`dotnet personal.cs`)
+  guide.html           Self-contained offline HTML guide explaining every step
   review-cards.html    Rapid keyboard card triage for new words (KEEP / DROP / REPLACE)
   review-table.html    Dense spreadsheet table editor for new words (KEEP / DROP / REPLACE)
   input/               Put your Signal, Discord, Claude, ChatGPT, or .jsonl exports here
   work/                Intermediate cache + persistent word decisions (`work/decisions.tsv`)
-  output/              Final 3 model files:
+  output/              Final outputs:
                          - personal-model.json
                          - lm-en.personal.bin
                          - lm-cs.personal.bin
+                         - emoji-report.html
   data/                Bundled EN + CS dictionaries, n-grams, and base StripedLM .bin files
   signal-export.cs     Signal outgoing-message exporter
   discord-export.cs    DiscordChatExporter v2.48+ self-author exporter
   claude-export.cs     Claude takeout human-message exporter
   chatgpt-export.cs    ChatGPT takeout user-message exporter
   jsonl-clean.cs       URL, PII, secret, path, and code-block scrubber
+  personal-emojis.cs   Signal/Discord emoji & context-trigger statistics inspector
   personal-typos.cs    Typo analyzer, Czech diacritic restorer, and incremental decision applier
   personal-build.cs    PersonalModel v2 and EN/CS StripedLM output-head fine-tuner
 ```
@@ -44,18 +47,19 @@ personal/
    dotnet personal.cs
    ```
    - On your first Signal or Discord run, it asks once which Signal chats to include (`Enter` = all your outgoing messages) and confirms your Discord username/ID (`Enter` = auto-detected `[likely you]`), saving both choices in `work/config.json` for future runs.
-   - It extracts only your own messages, scrubs URLs, emails, phone numbers, IBANs, API keys, hashes, file paths, and code blocks into `work/normalized/`, and compares recurring unknown words against `work/decisions.tsv`.
+   - It extracts only your own messages, scrubs URLs, emails, phone numbers, IBANs, API keys, hashes, file paths, and code blocks into `work/normalized/`, generates your interactive emoji statistics report at `output/emoji-report.html` (plus `work/emoji-summary.json`), and compares recurring unknown words against `work/decisions.tsv`.
 4. **Review only NEW unknown words** (if any new words were found):
-   - Open `review-cards.html` (rapid one-key card triage) or `review-table.html` (dense table editor), or edit `work/review-words.tsv` in a text editor.
+   - Open `guide.html` anytime for a visual walkthrough of every step, or open `review-cards.html` (rapid one-key card triage) or `review-table.html` (dense table editor), or edit `work/review-words.tsv` in a text editor.
    - Decide `KEEP`, `DROP`, or `REPLACE:<word>` (keys: `K`/`1` = KEEP, `D`/`2` = DROP, `Q` = quick REPLACE to hint, `R`/`M`/`3` = custom REPLACE, `Space` = accept & next), and press `Ctrl+S` to save `review-words.tsv` (either into `work/` or right next to `review-cards.html`).
 5. **Finish the build**:
    ```bash
    dotnet personal.cs
    ```
-   Your decisions are merged permanently into `work/decisions.tsv`, and the final three files are written to `output/`:
+   Your decisions are merged permanently into `work/decisions.tsv`, and all final outputs are ready in `output/`:
    - `output/personal-model.json`
    - `output/lm-en.personal.bin`
    - `output/lm-cs.personal.bin`
+   - `output/emoji-report.html` (interactive offline emoji & `P(emoji | context)` explorer)
 
 ---
 
@@ -93,6 +97,7 @@ Copy `personal-model.json`, `lm-en.personal.bin`, and `lm-cs.personal.bin` from 
 ```bash
 dotnet personal.cs                         # Run full pipeline (input/ -> work/ -> output/)
 dotnet personal.cs accept                  # Accept suggested defaults in pending review-words.tsv and build
+dotnet personal.cs emojis [--open]         # Generate or refresh output/emoji-report.html only
 dotnet personal.cs import-decisions <tsv>  # Merge an existing review-words.tsv into work/decisions.tsv
 dotnet personal.cs status                  # Inspect detected inputs, remembered decisions, and outputs
 dotnet personal.cs help                    # Show all CLI flags
@@ -103,6 +108,10 @@ Useful flags for `dotnet personal.cs`:
 - `--signal-chats <all|1,3,5|-2>`: Select all outgoing Signal chats, specific chat numbers, or exclusions (saved in `work/config.json`).
 - `--reconfigure`: Re-prompt for Discord author and Signal chat selection.
 - `--accept-defaults`: Auto-accept suggested `KEEP`/`DROP` defaults without pausing for manual review.
+- `--no-emojis`: Skip `output/emoji-report.html` generation during a full run.
+- `--include-ai`: Include Claude and ChatGPT prompts in `output/emoji-report.html`.
+- `--min-hits <n>`: Minimum trigger occurrences for the emoji context table (default: `3`).
+- `--open`: Open `output/emoji-report.html` in your default browser after generating it.
 - `--force`: Re-extract and re-clean `input/` even if input files have not changed.
 - `-y`, `--yes`: Non-interactive mode (auto-selects all outgoing Signal chats and detected 1-on-1 DM Discord self-author).
 - `--cs-share 0.40`, `--half-life-days 540`, `--target-tokens 35000`, `--steps 16`: Model weighting and `StripedLM` fine-tuning parameters.

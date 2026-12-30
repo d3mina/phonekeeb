@@ -10,9 +10,11 @@
 //
 // Stages:
 //   1. Extract only your own messages from Signal, Discord, Claude, and ChatGPT
-//      exports in ./input/ without modifying ./input/.
-//   2. Scrub URLs, emails, phone numbers, IBANs, secrets, file paths, and code
-//      blocks into ./work/normalized/.
+//      exports in ./input/ without modifying ./input/, and scrub URLs, emails,
+//      phone numbers, IBANs, secrets, file paths, and code blocks into
+//      ./work/normalized/.
+//   2. Generate emoji and context-trigger statistics from your pre-typos chat
+//      messages into ./output/emoji-report.html (and ./work/emoji-summary.json).
 //   3. Analyze typos and restore Czech diacritics while loading remembered word
 //      decisions from ./work/decisions.tsv so only NEW recurring unknown words
 //      are queued into ./work/review-words.tsv (for review-cards.html or
@@ -55,7 +57,7 @@ internal sealed class PendingReviewState
 
 internal sealed class PipelineOptions
 {
-    public string Command = "run"; // "run" | "accept" | "import-decisions" | "status" | "help"
+    public string Command = "run"; // "run" | "accept" | "emojis" | "import-decisions" | "status" | "help"
     public string? ImportDecisionsSource;
 
     public string? InputDir;
@@ -70,6 +72,12 @@ internal sealed class PipelineOptions
     public bool ForceIngest;
     public bool AcceptDefaults;
     public bool NonInteractiveYes;
+
+    // Emoji statistics options
+    public bool NoEmojis;
+    public bool IncludeAiEmojis;
+    public bool OpenEmojiReport;
+    public string? EmojiMinHits;
 
     // Optional pass-through tuning flags for personal-typos.cs and personal-build.cs
     public string? AiWeight;
@@ -152,8 +160,11 @@ internal static class PersonalPipelineApp
         // Step 0: Harvest any reviewed review-words.tsv (saved either at ./review-words.tsv
         // next to review-cards.html or at ./work/review-words.tsv) into ./work/decisions.tsv
         // before running analyze so user decisions are never overwritten.
-        bool forceAcceptPending = opts.Command == "accept" || opts.AcceptDefaults;
-        HarvestCompletedReviewIfReady(rootDir, reviewPath, pendingPath, decisionsPath, forceAcceptPending);
+        if (opts.Command != "emojis")
+        {
+            bool forceAcceptPending = opts.Command == "accept" || opts.AcceptDefaults;
+            HarvestCompletedReviewIfReady(rootDir, reviewPath, pendingPath, decisionsPath, forceAcceptPending);
+        }
 
         // Step 1: Discover and classify raw exports in ./input/.
         var classified = ScanInputDirectory(inputDir);
@@ -200,11 +211,11 @@ internal static class PersonalPipelineApp
 
         if (canReuseNormalized)
         {
-            Console.WriteLine($"=== [1/4] Ingest: reusing {normalizedFiles.Count} normalized file(s) ({totalSources} source export(s) unchanged) ===");
+            Console.WriteLine($"=== [1/5] Ingest: reusing {normalizedFiles.Count} normalized file(s) ({totalSources} source export(s) unchanged) ===");
         }
         else
         {
-            Console.WriteLine($"=== [1/4] Ingest & PII scrub ({totalSources} export file(s) in input/) ===");
+            Console.WriteLine($"=== [1/5] Ingest & PII scrub ({totalSources} export file(s) in input/) ===");
             int ingestRc = RunIngestAndClean(
                 dotnetBin,
                 rootDir,
@@ -231,9 +242,57 @@ internal static class PersonalPipelineApp
             File.WriteAllText(manifestPath, currentFingerprint + "\n", Utf8NoBom);
         }
 
-        // Step 2: Run incremental typo analysis against persistent work/decisions.tsv.
+        // Step 2: Generate emoji & context-trigger statistics from pre-typos chat messages
+        // (emojis are stripped by personal-typos in Steps 3-4, so we run this directly on
+        // work/normalized/ right after PII scrubbing).
+        string emojiHtmlPath = Path.Combine(outputDir, "emoji-report.html");
+        string emojiSummaryPath = Path.Combine(workDir, "emoji-summary.json");
+        bool runEmojisOnly = opts.Command == "emojis";
+        bool hasEmojiCandidateFiles = opts.IncludeAiEmojis || normalizedFiles.Any(static f => !LooksLikeAiNormalizedFile(Path.GetFileName(f)));
+
+        if (runEmojisOnly || !opts.NoEmojis)
+        {
+            Console.WriteLine();
+            if (!hasEmojiCandidateFiles)
+            {
+                Console.WriteLine("=== [2/5] Emoji statistics: skipped (no Signal/Discord chat files; pass --include-ai to inspect AI prompts) ===");
+                if (runEmojisOnly) return 0;
+            }
+            else if (!runEmojisOnly && canReuseNormalized && !opts.OpenEmojiReport && File.Exists(emojiHtmlPath))
+            {
+                Console.WriteLine($"=== [2/5] Emoji statistics: reusing {emojiHtmlPath} (inputs unchanged) ===");
+            }
+            else
+            {
+                Console.WriteLine("=== [2/5] Emoji & context statistics (Signal / Discord) ===");
+                var emojiArgs = new List<string>
+                {
+                    Path.Combine(rootDir, "personal-emojis.cs"),
+                    "--out", emojiHtmlPath,
+                    "--summary-json", emojiSummaryPath,
+                };
+                if (!runEmojisOnly) emojiArgs.Add("--quiet-summary");
+                if (opts.IncludeAiEmojis) emojiArgs.Add("--include-ai");
+                if (opts.OpenEmojiReport) emojiArgs.Add("--open");
+                AddOptionIfSet(emojiArgs, "--min-hits", opts.EmojiMinHits);
+                emojiArgs.AddRange(normalizedFiles);
+
+                int emojiRc = RunChildDotnet(dotnetBin, emojiArgs, rootDir);
+                if (emojiRc != 0)
+                {
+                    return emojiRc;
+                }
+            }
+
+            if (runEmojisOnly)
+            {
+                return 0;
+            }
+        }
+
+        // Step 3: Run incremental typo analysis against persistent work/decisions.tsv.
         Console.WriteLine();
-        Console.WriteLine("=== [2/4] Analyze typos & restore Czech diacritics ===");
+        Console.WriteLine("=== [3/5] Analyze typos & restore Czech diacritics ===");
         var analyzeArgs = new List<string>
         {
             Path.Combine(rootDir, "personal-typos.cs"),
@@ -287,9 +346,9 @@ internal static class PersonalPipelineApp
             Console.WriteLine($"No new unknown words to review ({rememberedCount} previous decision(s) remembered).");
         }
 
-        // Step 3: Apply cumulative decisions to produce cleaned-messages.jsonl + approved-words.json.
+        // Step 4: Apply cumulative decisions to produce cleaned-messages.jsonl + approved-words.json.
         Console.WriteLine();
-        Console.WriteLine("=== [3/4] Apply vocabulary & typo decisions ===");
+        Console.WriteLine("=== [4/5] Apply vocabulary & typo decisions ===");
         string cleanedMessagesPath = Path.Combine(workDir, "cleaned-messages.jsonl");
         string approvedWordsPath = Path.Combine(workDir, "approved-words.json");
 
@@ -321,9 +380,9 @@ internal static class PersonalPipelineApp
         WriteEmptyReviewQueue(reviewPath, preloadJsPath, finalRemembered);
         DeleteIfExists(pendingPath);
 
-        // Step 4: Build personal-model.json + lm-en.personal.bin + lm-cs.personal.bin into ./output/.
+        // Step 5: Build personal-model.json + lm-en.personal.bin + lm-cs.personal.bin into ./output/.
         Console.WriteLine();
-        Console.WriteLine("=== [4/4] Build personal-model.json and StripedLM neural .bin files ===");
+        Console.WriteLine("=== [5/5] Build personal-model.json and StripedLM neural .bin files ===");
         string reportJsonPath = Path.Combine(workDir, "report.json");
         var buildArgs = new List<string>
         {
@@ -357,8 +416,17 @@ internal static class PersonalPipelineApp
         Console.WriteLine($"  - {Path.Combine(outputDir, "personal-model.json")}");
         Console.WriteLine($"  - {Path.Combine(outputDir, "lm-en.personal.bin")}");
         Console.WriteLine($"  - {Path.Combine(outputDir, "lm-cs.personal.bin")}");
+        if (File.Exists(emojiHtmlPath))
+        {
+            Console.WriteLine($"  - {emojiHtmlPath}");
+        }
         return 0;
     }
+
+    private static bool LooksLikeAiNormalizedFile(string fileName) =>
+        fileName.StartsWith("claude", StringComparison.OrdinalIgnoreCase) ||
+        fileName.StartsWith("chatgpt", StringComparison.OrdinalIgnoreCase) ||
+        fileName.StartsWith("gpt", StringComparison.OrdinalIgnoreCase);
 
     private static void AddOptionIfSet(List<string> list, string flag, string? val)
     {
@@ -376,6 +444,7 @@ internal static class PersonalPipelineApp
         writer.WriteLine("Usage:");
         writer.WriteLine("  dotnet personal.cs                         Run full pipeline (input/ -> work/ -> output/)");
         writer.WriteLine("  dotnet personal.cs accept                  Accept pending review-words.tsv defaults and finish build");
+        writer.WriteLine("  dotnet personal.cs emojis [--open]         Generate (or refresh) output/emoji-report.html only");
         writer.WriteLine("  dotnet personal.cs import-decisions <tsv>  Import an existing review-words.tsv into work/decisions.tsv");
         writer.WriteLine("  dotnet personal.cs status                  Show input exports, remembered decisions, and output status");
         writer.WriteLine("  dotnet personal.cs help                    Show this help");
@@ -383,12 +452,16 @@ internal static class PersonalPipelineApp
         writer.WriteLine("Options:");
         writer.WriteLine("  --input <dir>              Input exports directory (default: ./input)");
         writer.WriteLine("  --work <dir>               Intermediate work & persistent decisions dir (default: ./work)");
-        writer.WriteLine("  --output <dir>             Final model output directory (default: ./output)");
+        writer.WriteLine("  --output <dir>             Final model & report output directory (default: ./output)");
         writer.WriteLine("  --decisions <tsv>          Persistent KEEP/DROP/REPLACE file (default: ./work/decisions.tsv)");
         writer.WriteLine("  --discord-author <id|name> Discord username, nickname, or user ID (saved for future runs)");
         writer.WriteLine("  --signal-chats <spec>      Signal chats: 'all', '1,3,5', or '-2' (saved for future runs)");
         writer.WriteLine("  --reconfigure              Re-prompt for Discord author and Signal chat selection");
         writer.WriteLine("  --accept-defaults          Auto-accept suggested KEEP/DROP defaults without pausing");
+        writer.WriteLine("  --no-emojis                Skip emoji statistics generation during full run");
+        writer.WriteLine("  --include-ai               Include Claude/ChatGPT messages in emoji statistics");
+        writer.WriteLine("  --min-hits <n>             Minimum trigger hits for emoji report (default: 3)");
+        writer.WriteLine("  --open                     Open output/emoji-report.html in default browser when generated");
         writer.WriteLine("  --force                    Re-extract input/ even when unchanged");
         writer.WriteLine("  -y, --yes                  Non-interactive mode (auto-select all outgoing Signal & DM self)");
         writer.WriteLine("  --ai-weight <0..1>         AI prompt weight vs human chat 1.0 (default: 0.5)");
@@ -416,6 +489,10 @@ internal static class PersonalPipelineApp
                     break;
                 case "accept" or "continue":
                     opts.Command = "accept";
+                    i = 1;
+                    break;
+                case "emojis" or "emoji":
+                    opts.Command = "emojis";
                     i = 1;
                     break;
                 case "import-decisions":
@@ -484,6 +561,18 @@ internal static class PersonalPipelineApp
                     break;
                 case "--accept-defaults" or "--skip-review":
                     opts.AcceptDefaults = true;
+                    break;
+                case "--no-emojis":
+                    opts.NoEmojis = true;
+                    break;
+                case "--include-ai":
+                    opts.IncludeAiEmojis = true;
+                    break;
+                case "--open":
+                    opts.OpenEmojiReport = true;
+                    break;
+                case "--min-hits":
+                    opts.EmojiMinHits = NextVal();
                     break;
                 case "-y" or "--yes":
                     opts.NonInteractiveYes = true;
@@ -557,7 +646,7 @@ internal static class PersonalPipelineApp
         Console.WriteLine($"  Remembered decisions: {CountTsvDataRows(decisionsPath)} ({decisionsPath})");
         Console.WriteLine($"  Pending new review  : {CountTsvDataRows(reviewPath)} ({reviewPath})");
         Console.WriteLine($"Output folder ({outputDir}):");
-        foreach (string name in new[] { "personal-model.json", "lm-en.personal.bin", "lm-cs.personal.bin" })
+        foreach (string name in new[] { "personal-model.json", "lm-en.personal.bin", "lm-cs.personal.bin", "emoji-report.html" })
         {
             string p = Path.Combine(outputDir, name);
             if (File.Exists(p))

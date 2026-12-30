@@ -1,0 +1,8 @@
+Change: Integrate personal-emojis.cs into tools/personal/ pipeline (generating output/emoji-report.html and work/emoji-summary.json automatically) and add self-contained offline guide.html
+Preconditions: .NET 11 SDK installed; tools/personal/ copied to an external folder outside the repo
+User Flow:
+1. Drop Signal and Discord exports containing Unicode emojis (with preceding trigger words and glued word+emoji forms) into copied personal/input/.
+2. Run `dotnet personal.cs -y --accept-defaults --steps 6 --max-eval-tokens 200` and `dotnet personal.cs emojis`.
+3. Open `guide.html` and `output/emoji-report.html` directly via `file://` in a browser, switch source tabs and views, toggle light/dark theme on `guide.html`, and click links between `guide.html`, `review-cards.html`, `review-table.html`, and `output/emoji-report.html`.
+Expected Result: `output/` contains `personal-model.json`, `lm-en.personal.bin`, `lm-cs.personal.bin`, and `emoji-report.html`; `work/emoji-summary.json` is written; pipeline stdout keeps numeric-only privacy (no trigger words leaked); both `guide.html` and `output/emoji-report.html` render cleanly offline with zero console or page errors.
+Edge Cases: Running `dotnet personal.cs` with AI-only exports (Claude/ChatGPT only) skips emoji stats cleanly without failing unless `--include-ai` is passed; running `dotnet personal-emojis.cs` with zero arguments inside `tools/personal/` auto-discovers `work/normalized/` and writes `output/emoji-report.html`.

@@ -88,6 +88,7 @@ tools/personal/review-words.data.js
 tools/personal/approved-words.json
 tools/personal/personal-model.json
 tools/personal/*.bin
+tools/personal/emoji-report.html
 __pycache__/
 _site/
 qtype/dist/
