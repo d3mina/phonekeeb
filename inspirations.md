@@ -111,6 +111,14 @@ stores.
 - **FUTO Keyboard**: privacy-first Android keyboard (offline swipe,
   voice, autocorrect). Standard layout by default, but people run
   Thumb-Key layouts and Japanese flick on it. https://keyboard.futo.org/
+- **Droneboard** (Juraj Bednár): open-source, privacy-first Android
+  swipe keyboard built for simultaneous English + Czech typing without
+  a manual language switch (`StripedLM` word-level neural LM with
+  foldable character n-gram morphology, `DKPD` `mmap` tables, SymSpell
+  + 2-word split repair, and local personal-chat seeding). Studied in
+  `droneboard-research.md`; everything adopted from it between `b43`
+  and `b52` is recorded in `droneboard-campaign-report.md`.
+  https://github.com/jooray/droneboard
 - **Original iPhone keyboard** (Ken Kocienda): kept the QWERTY
   picture, secretly resized hitboxes after each tap, invented
   autocorrect. The cheat that won. Story in *Creative Selection*.
