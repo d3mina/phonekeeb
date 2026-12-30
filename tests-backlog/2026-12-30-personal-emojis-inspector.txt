@@ -1,0 +1,8 @@
+Change: Add standalone .NET 11 personal emoji and context inspector (`tools/personal-emojis/personal-emojis.cs`) generating terminal summary tables and a self-contained offline `emoji-report.html` explorer for Signal and Discord exports.
+Preconditions: `.NET 11` SDK installed; sample `signal.jsonl` and `discord.jsonl` chat export files containing Unicode emojis (including VS16/ZWJ sequences, repeat bursts, glued `word+emoji`, punctuation-bridged `word! emoji`, standalone reactions, Discord `:shortcodes:`, and ASCII emoticons).
+User Flow:
+1. Run `dotnet tools/personal-emojis/personal-emojis.cs <signal.jsonl> <discord.jsonl> --out emoji-report.html --summary-json summary.json`.
+2. Open the generated `emoji-report.html` directly via `file://` in Chromium.
+3. Click source filter tabs (`All Sources`, `Signal`, `Discord`), switch between `By Emoji`, `Context -> Emoji Triggers`, and `Combos & Emoticons` views, click an emoji row to inspect its detail pane, filter triggers via the search input, and click `Copy Summary Markdown (No Snippets)`.
+Expected Result: CLI exits 0, skips post-typos `cleaned-messages.jsonl` files with a clear notice, merges bare/VS16 emoji variants (`❤` and `❤️`), splits glued `word😂` pairs cleanly, computes `P(emoji | context)` against total corpus word/phrase counts, and renders `emoji-report.html` with zero console or page errors and interactive filtering across all tabs.
+Edge Cases: Consecutive repeated emojis (`😂😂😂`) count as 1 trigger burst rather than 3; clock timestamps (`12:30:45`) and URLs (`https://...`) are not misclassified as Discord `:shortcodes:` or trigger words; bare typography symbols (`©`, `™`, `→`) without `U+FE0F` are not counted as emojis.
