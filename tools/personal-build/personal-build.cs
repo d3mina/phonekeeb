@@ -763,6 +763,14 @@ internal static class PersonalBuildApp
         File.WriteAllBytes(lmEnOutPath, lmEnGz);
         File.WriteAllBytes(lmCsOutPath, lmCsGz);
 
+        string srcReadme = Path.Combine(scriptDir, "README.md");
+        string dstReadme = Path.Combine(outDir, "README.md");
+        if (File.Exists(srcReadme) &&
+            !string.Equals(Path.GetFullPath(srcReadme), Path.GetFullPath(dstReadme), StringComparison.Ordinal))
+        {
+            File.Copy(srcReadme, dstReadme, overwrite: true);
+        }
+
         // Re-verify exported binaries load cleanly and match vocabFnv.
         _ = new MiniLmTemplate(MiniLmBinary.DecompressIfGzip(lmEnGz), "en", staticAssets.EnVocabByRank, staticAssets.EnProbsByRank);
         _ = new MiniLmTemplate(MiniLmBinary.DecompressIfGzip(lmCsGz), "cs", staticAssets.CsVocabByRank, staticAssets.CsProbsByRank);
