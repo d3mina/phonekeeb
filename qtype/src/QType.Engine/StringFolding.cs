@@ -212,6 +212,43 @@ public static class StringFolding
         return false;
     }
 
+    public static ulong ComputeCharMask(string key)
+    {
+        ulong mask = 0;
+        for (int i = 0; i < key.Length; i++)
+        {
+            char c = key[i];
+            int bit = c is >= 'a' and <= 'z' ? (c - 'a')
+                : c is >= '0' and <= '9' ? (26 + (c - '0'))
+                : (36 + (c & 15));
+            mask |= 1UL << bit;
+        }
+        return mask;
+    }
+
+    public static int CountBackspaceUnits(ReadOnlySpan<char> text)
+    {
+        int count = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+            {
+                count++;
+                i++;
+                continue;
+            }
+            if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+            {
+                count++;
+                i++;
+                continue;
+            }
+            count++;
+        }
+        return count;
+    }
+
     public static bool IsUnicodeLetter(Rune r) =>
         Rune.GetUnicodeCategory(r) is
             UnicodeCategory.UppercaseLetter or

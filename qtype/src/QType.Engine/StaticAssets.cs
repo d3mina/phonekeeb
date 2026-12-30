@@ -15,6 +15,7 @@ public sealed class VocabEntry
 {
     public required string Word { get; init; }
     public required string Key { get; init; }
+    public ulong CharMask { get; init; }
     public double PEn;
     public double PCs;
     public bool HasEn;
@@ -50,7 +51,16 @@ public sealed class LangTables
     public readonly Dictionary<string, List<int>> ExtSymDel = new(StringComparer.Ordinal);
     public readonly List<string> ExtWords = [];
     public readonly List<string> ExtKeys = [];
+    public readonly List<ulong> ExtCharMasks = [];
+    public readonly List<int>[] ExtByLen = CreateLenBuckets();
     public readonly List<double> ExtProbs = [];
+
+    private static List<int>[] CreateLenBuckets()
+    {
+        var arr = new List<int>[StringFolding.MaxWordLen + 2];
+        for (int i = 0; i < arr.Length; i++) arr[i] = [];
+        return arr;
+    }
     public readonly Dictionary<string, int> ExtIdxByWord = new(StringComparer.Ordinal);
     public readonly List<int> ExtRanks = [];
     public double ExtLastP = double.PositiveInfinity;
@@ -299,7 +309,7 @@ public sealed class StaticAssets
 
             if (!CoreByWord.TryGetValue(word, out var entry))
             {
-                entry = new VocabEntry { Word = word, Key = key };
+                entry = new VocabEntry { Word = word, Key = key, CharMask = StringFolding.ComputeCharMask(key) };
                 CoreByWord[word] = entry;
                 CoreEntries.Add(entry);
             }
@@ -411,7 +421,7 @@ public sealed class StaticAssets
             if (oIdx >= 0)
             {
                 double otherP = TombstoneLangExt(otherLang, oIdx);
-                var promoted = new VocabEntry { Word = word, Key = key, IsExt = true };
+                var promoted = new VocabEntry { Word = word, Key = key, CharMask = StringFolding.ComputeCharMask(key), IsExt = true };
                 if (otherLang.LangIdx == 0)
                 {
                     promoted.PEn = otherP; promoted.HasEn = true; promoted.RankEn = otherLang.ExtRanks[oIdx];
@@ -438,6 +448,9 @@ public sealed class StaticAssets
             lang.ExtLastP = p;
             lang.ExtWords.Add(word);
             lang.ExtKeys.Add(key);
+            lang.ExtCharMasks.Add(StringFolding.ComputeCharMask(key));
+            if (key.Length < lang.ExtByLen.Length)
+                lang.ExtByLen[key.Length].Add(idx);
             lang.ExtProbs.Add(p);
             lang.ExtIdxByWord[word] = idx;
             lang.ExtRanks.Add(rank);

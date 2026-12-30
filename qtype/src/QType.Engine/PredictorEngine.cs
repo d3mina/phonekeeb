@@ -51,6 +51,9 @@ public sealed class PredictorEngine
     public StaticAssets Assets => _assets;
     public bool HasNeural => _neural[0] is not null || _neural[1] is not null;
     public bool HasPersonal => _personal is { Total: > 0 };
+    internal PersonalStore? PersonalStore => _personal;
+    internal IReadOnlyList<VocabEntry> PersonalEntries => _personalEntries;
+    internal IReadOnlyDictionary<string, string> PinnedCase => _pinnedCase;
 
     public PredictorEngine(StaticAssets assets, double personalWeight = 0.30)
     {
@@ -190,7 +193,8 @@ public sealed class PredictorEngine
             if (word == lw && _pinnedCase.ContainsKey(lw)) continue;
             _personalScoredWords.Add(word);
             _personalScoredWords.Add(lw);
-            _personalEntries.Add(new VocabEntry { Word = word, Key = StringFolding.MatchKey(word) });
+            string pKey = StringFolding.MatchKey(word);
+            _personalEntries.Add(new VocabEntry { Word = word, Key = pKey, CharMask = StringFolding.ComputeCharMask(pKey) });
         }
 
         foreach (string ew in extOrder)
@@ -446,6 +450,103 @@ public sealed class PredictorEngine
 
     public List<ScoredSuggestion> PredictWithScores(string prefix, int limit, PredictionContext? context = null) =>
         ScoreCandidates(prefix, limit, context ?? new PredictionContext(), needProbs: true);
+
+    internal Func<string, double> CreateWordContextScorer(PredictionContext context)
+    {
+        var (priorEn, priorCs) = LangPosterior(context.Recent, prefixLen: 3);
+        double[] prior = [priorEn, priorCs];
+
+        string prevLow = NormCtx(context.Prev);
+        string prevKey = prevLow.Length > 0 ? StringFolding.MatchKey(prevLow) : "";
+        bool prevMarked = prevLow.Length > 0 && StringFolding.HasSurfaceMark(prevLow);
+
+        string prev2Low = NormCtx(context.Prev2);
+        string prev2Key = prev2Low.Length > 0 ? StringFolding.MatchKey(prev2Low) : "";
+        bool prev2Marked = prev2Low.Length > 0 && StringFolding.HasSurfaceMark(prev2Low);
+
+        var succ = new DecodedSuccessors?[2];
+        for (int j = 0; j < 2; j++)
+        {
+            if (prevKey.Length == 0) continue;
+            var prev2Bi = prev2Key.Length > 0 ? ResolveBigram(j, prev2Low, prev2Key, prev2Marked, null) : null;
+            succ[j] = ResolveBigram(j, prevLow, prevKey, prevMarked, prev2Bi);
+        }
+        bool biKnown = succ[0] is not null || succ[1] is not null;
+
+        var succ2 = new DecodedSuccessors?[2];
+        if (prev2Key.Length > 0 && prevKey.Length > 0)
+        {
+            for (int j = 0; j < 2; j++)
+                succ2[j] = ResolveTrigram(j, prev2Low, prev2Key, prev2Marked, prevLow, prevKey, prevMarked, succ[j], biKnown);
+        }
+        bool triKnown = succ2[0] is not null || succ2[1] is not null;
+
+        var neuralProbs = new float[]?[2];
+        for (int j = 0; j < 2; j++)
+        {
+            var nm = _neural[j];
+            if (nm is not null && (prior[j] >= 0.06 || nm.IsContextCached(context)))
+                neuralProbs[j] = nm.PredictProbs(context);
+        }
+        bool hasNeural = neuralProbs[0] is not null || neuralProbs[1] is not null;
+
+        PersonalStore? pers = _personal is { Total: > 0 } ps ? ps : null;
+        double pWeight = _personalWeightOverride ?? pers?.Weight ?? _defaultPersonalWeight;
+
+        return word =>
+        {
+            string low = word.ToLowerInvariant();
+            double baseScore = 0.0;
+
+            for (int j = 0; j < 2; j++)
+            {
+                var lang = _assets.Langs[j];
+                double lp = prior[j];
+                double uni = _assets.WordProbInLang(j, low);
+                var bi = succ[j];
+                var tri = succ2[j];
+
+                double biBackoff = (bi is not null ? bi.Gamma : (biKnown ? StaticAssets.CtxMiss : 1.0)) * uni;
+                if (bi is not null && biBackoff > 0.0)
+                    biBackoff = (bi.QMin * biBackoff) / (bi.QMin + biBackoff);
+
+                double biHit = 0.0;
+                bool hasBi = bi is not null && bi.P.TryGetValue(low, out biHit);
+                double triHit = 0.0;
+                bool hasTri = tri is not null && tri.P.TryGetValue(low, out triHit);
+                double biLevel = hasBi ? biHit : biBackoff;
+                double pNgram = hasTri ? triHit : ((tri is not null ? tri.Gamma : (triKnown ? StaticAssets.CtxMiss : 1.0)) * biLevel);
+
+                float[]? nProbs = neuralProbs[j];
+                double alpha = _neuralAlpha[j];
+                if (nProbs is not null && _neural[j] is { } nm)
+                {
+                    int nRank = lang.RankByWord.TryGetValue(low, out int r) ? r : -1;
+                    bool inNeural = nRank >= 0 && nRank < nm.T.NWords;
+                    double pNeural = inNeural ? nProbs[nRank + 1] : (nProbs[0] * _neuralUnkFactor[j] * uni);
+                    baseScore += lp * ((1.0 - alpha) * pNgram + alpha * pNeural);
+                }
+                else if (hasNeural && _neural[j] is not null)
+                {
+                    baseScore += lp * ((1.0 - alpha) * pNgram + alpha * uni);
+                }
+                else
+                {
+                    baseScore += lp * pNgram;
+                }
+            }
+
+            if (pers is not null)
+            {
+                var d1 = pers.ProbWithContext(word, prevKey, prev2Key, context.Start);
+                var d2 = low != word ? pers.ProbWithContext(low, prevKey, prev2Key, context.Start) : (Prob: 0.0, HasContext: false);
+                double persP = d1.Prob + d2.Prob;
+                baseScore = (1.0 - pWeight) * baseScore + pWeight * persP;
+            }
+
+            return baseScore;
+        };
+    }
 
     private static string NormCtx(string? w)
     {
