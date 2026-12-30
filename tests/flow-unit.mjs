@@ -14,8 +14,8 @@
 //    reason, not only by their position, so a future swap that quietly
 //    undoes the "is" figure eight fails here.
 
-import { buildLayout } from '../layouts.js';
-import { slotOf, flowJoin } from '../layout.js';
+import { buildLayout } from '../phone/layouts.js';
+import { slotOf, flowJoin } from '../phone/layout.js';
 
 let failures = 0;
 function check(name, ok, detail) {

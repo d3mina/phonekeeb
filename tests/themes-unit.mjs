@@ -3,7 +3,7 @@
 // against the canvas. The floors are the promise made in themes.js.
 // Run: node tests/themes-unit.mjs
 
-import { THEMES, THEME_VARS, DEFAULT_THEME, SECTOR_COLORS } from '../themes.js';
+import { THEMES, THEME_VARS, DEFAULT_THEME, SECTOR_COLORS } from '../phone/themes.js';
 
 let failures = 0;
 function check(name, ok, detail) {

@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCE = ROOT / "emojis" / "EmojiData.cs"
+SOURCE = ROOT / "phone" / "emojis" / "EmojiData.cs"
 
 # Tab labels. The .cs keys are the ids; these are what the picker shows
 # to a screen reader (the tab itself is the category's icon emoji).
@@ -98,7 +98,7 @@ def write_data(categories):
         lines.append("  },")
     lines.append("];")
     lines.append("")
-    (ROOT / "emoji-data.js").write_text("\n".join(lines), encoding="utf-8")
+    (ROOT / "phone" / "emoji-data.js").write_text("\n".join(lines), encoding="utf-8")
 
 
 def write_keywords(keywords):
@@ -111,7 +111,7 @@ def write_keywords(keywords):
         lines.append(f"  [{js_string(emoji)}]: {js_string(words)},")
     lines.append("};")
     lines.append("")
-    (ROOT / "emoji-keywords.js").write_text("\n".join(lines), encoding="utf-8")
+    (ROOT / "phone" / "emoji-keywords.js").write_text("\n".join(lines), encoding="utf-8")
 
 
 def main():

@@ -2,7 +2,7 @@
 // geometry (arms on the diagonals, sectors N/E/S/W). Plain node, no
 // browser. Run: node tests/preview-unit.mjs
 
-import { GestureDecoder } from '../gesture-decoder.js';
+import { GestureDecoder } from '../phone/gesture-decoder.js';
 
 let failures = 0;
 function check(name, actual, expected) {

@@ -18,8 +18,8 @@
 // loudly instead of quietly reporting nonsense.
 
 import { readFileSync } from 'node:fs';
-import { LAYOUTS, buildLayout } from '../layouts.js';
-import { SECTORS, DIRECTIONS, flowJoin } from '../layout.js';
+import { LAYOUTS, buildLayout } from '../phone/layouts.js';
+import { SECTORS, DIRECTIONS, flowJoin } from '../phone/layout.js';
 import * as EN from './letter-ngrams-en.js';
 import * as CS from './letter-ngrams-cs.js';
 import { WORDS as WORDS_EN } from '../engine/data/words-en.js';

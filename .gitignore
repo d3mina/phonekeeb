@@ -92,3 +92,7 @@ tools/personal-build/approved-words.json
 tools/personal-build/personal-model.json
 tools/personal-build/*.bin
 __pycache__/
+_site/
+qtype/dist/
+qtype/**/bin/
+qtype/**/obj/

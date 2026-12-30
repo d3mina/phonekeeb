@@ -54,10 +54,11 @@ def draw_icon(size, content_scale):
 
 
 if __name__ == '__main__':
-    import os
-    os.makedirs('icons', exist_ok=True)
-    draw_icon(180, 1.0).save('icons/icon-180.png')
-    draw_icon(192, 1.0).save('icons/icon-192.png')
-    draw_icon(512, 1.0).save('icons/icon-512.png')
-    draw_icon(512, 0.78).save('icons/icon-512-maskable.png')
-    print('wrote icons/icon-{180,192,512,512-maskable}.png')
+    from pathlib import Path
+    icons_dir = Path(__file__).resolve().parent.parent / 'phone' / 'icons'
+    icons_dir.mkdir(parents=True, exist_ok=True)
+    draw_icon(180, 1.0).save(icons_dir / 'icon-180.png')
+    draw_icon(192, 1.0).save(icons_dir / 'icon-192.png')
+    draw_icon(512, 1.0).save(icons_dir / 'icon-512.png')
+    draw_icon(512, 0.78).save(icons_dir / 'icon-512-maskable.png')
+    print('wrote phone/icons/icon-{180,192,512,512-maskable}.png')

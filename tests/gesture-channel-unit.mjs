@@ -5,9 +5,9 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GestureDecoder, commitFor, angleToSector } from '../gesture-decoder.js';
-import { letterAt, slotOf } from '../layout.js';
-import { buildLayout } from '../layouts.js';
+import { GestureDecoder, commitFor, angleToSector } from '../phone/gesture-decoder.js';
+import { letterAt, slotOf } from '../phone/layout.js';
+import { buildLayout } from '../phone/layouts.js';
 import { Predictor, defaultTypoScorer } from '../engine/index.js';
 import {
   GestureWordBuffer,
@@ -15,7 +15,7 @@ import {
   createGestureTypoScorer,
   boundaryTailRatio,
   DEFAULT_CHANNEL_CONFIG,
-} from '../gesture-channel.js';
+} from '../phone/gesture-channel.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const urza = buildLayout('urza-layout');
@@ -339,7 +339,7 @@ function runArc(startDeg, endDeg, r = 90, { liftOutside = false } = {}) {
 
 // 6. Purity guard: zero DOM globals in gesture-decoder.js and gesture-channel.js.
 for (const file of ['gesture-decoder.js', 'gesture-channel.js']) {
-  const src = readFileSync(path.join(rootDir, file), 'utf8')
+  const src = readFileSync(path.join(rootDir, 'phone', file), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/^\s*\/\/.*$/gm, '');
   const bad = src.match(/\b(?:window|document|localStorage|HTMLElement|canvas|navigator)\b/g);
