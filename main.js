@@ -22,6 +22,7 @@ const layoutModeEl = document.getElementById('layoutMode');
 const deadZoneEl = document.getElementById('deadZone');
 const themeEl = document.getElementById('theme');
 const sectorColorsEl = document.getElementById('sectorColors');
+const autoCapEl = document.getElementById('autoCap');
 const clearButton = document.getElementById('clearText');
 const copyButton = document.getElementById('copyText');
 const emojiToggle = document.getElementById('emojiToggle');
@@ -186,6 +187,53 @@ let caret = 0; // insertion point in typedText, moved by the N hold-glide
 let currentWord = ''; // word-character run just before the caret
 let currentSnapshot = decoder.snapshot();
 
+// Off-by-default sentence auto-capitalization and one-shot shift state.
+const AUTO_CAP_KEY = 'phonekeeb.autoCap';
+let autoCapEnabled = false;
+try { autoCapEnabled = localStorage.getItem(AUTO_CAP_KEY) === '1'; } catch {}
+let shiftArmed = false;
+
+const AUTO_CAP_RE = /(?:^|\n|[.!?][ \t]+)[ \t]*$/;
+
+function capitalizeFirst(word) {
+  return word.replace(/\p{L}/u, (ch) => ch.toUpperCase());
+}
+
+// Promote a suggestion chip on vertical swipe-up: lowercase words become
+// Title-cased ("čau" -> "Čau", "i'm" -> "I'm"); already-capitalized words
+// promote to ALL-CAPS ("Čau" -> "ČAU", "Osn" -> "OSN").
+function promoteChipCase(word) {
+  if (!word) return word;
+  if (word === word.toLowerCase()) return capitalizeFirst(word);
+  return word.toUpperCase();
+}
+
+// Cycle an active word through lower -> Title -> UPPER -> lower on W tap.
+// Single-letter words toggle lower <-> UPPER with no redundant step.
+function cycleWordCase(word) {
+  const letters = word.match(/\p{L}/gu);
+  if (!letters || !letters.length) return word;
+  const lower = word.toLowerCase();
+  const upper = word.toUpperCase();
+  const title = capitalizeFirst(lower);
+  if (word === lower) return title;
+  if (word === title && upper !== title) return upper;
+  if (word === upper) return lower;
+  return upper;
+}
+
+function shouldAutoCap(text, pos) {
+  return AUTO_CAP_RE.test(text.slice(0, pos));
+}
+
+function syncAutoCap() {
+  if (autoCapEnabled) {
+    shiftArmed = !currentWord && shouldAutoCap(typedText, caret);
+  } else if (currentWord) {
+    shiftArmed = false;
+  }
+}
+
 // The finger trail is a visual, not decoder state (the decoder is the
 // Swift-bound piece and knows nothing about it). Points carry their
 // birth time and the decoder state they were drawn under; segments fade
@@ -211,13 +259,11 @@ function scheduleTrailFade() {
 }
 
 // Function taps: a stationary press-and-release in a sector. Right
-// deletes and bottom is enter, as in the 8VIM successor project. The
-// top tap used to be shift; it was dropped (the capital loop covers
-// capitals) and the N sector now hosts the caret hold-glide instead.
-// Left is reserved for a future number/symbol layer. The N glyph hints
-// the glide, not a tap.
-const FUNCTION_KEYS = { E: 'backspace', S: 'enter', N: null, W: null };
-const FUNCTION_GLYPHS = { E: '⌫', S: '⏎', N: '↔' };
+// deletes and bottom is enter, as in the 8VIM successor project. Top
+// hosts the caret hold-glide (glyph hints the glide, not a tap). Left
+// toggles one-shot shift at word start or cycles case on the active word.
+const FUNCTION_KEYS = { E: 'backspace', S: 'enter', N: null, W: 'shift' };
+const FUNCTION_GLYPHS = { E: '⌫', S: '⏎', N: '↔', W: '⇧' };
 
 // South drags: a press out in the S sector that slides to another
 // sector types punctuation on lift (user request 2026-08-26). 'C' is
@@ -373,6 +419,11 @@ function commitGesture(commit) {
   } else if (commit.type === 'function') {
     applyFunction(commit.sector);
     lastSpaceTapAt = 0;
+    if (commit.sector === 'W') {
+      syncCurrentWord();
+      renderSuggestions();
+      return;
+    }
   } else if (commit.type === 'drag') {
     // Only South starts carry a meaning; the decoder also reports E/N
     // drags (their editing effect is the hold-glide, applied live) and
@@ -383,14 +434,18 @@ function commitGesture(commit) {
   } else {
     let letter = letterAt(layout, commit.sector, commit.direction, commit.crossings);
     // Slots can hold punctuation (the original 8pen layout does); the
-    // capital loop only uppercases actual letters.
+    // capital loop and one-shot shift only uppercase actual letters.
     const isLetter = letter ? /\p{L}/u.test(letter) : false;
-    if (isLetter && commit.capital) letter = letter.toUpperCase();
-    if (letter) insertAtCaret(letter);
+    if (isLetter && (commit.capital || shiftArmed)) letter = letter.toUpperCase();
+    if (letter) {
+      insertAtCaret(letter);
+      if (isLetter) shiftArmed = false;
+    }
     lastSpaceTapAt = 0;
   }
   learnTracker.commitFromText(typedText, caret);
   syncCurrentWord();
+  syncAutoCap();
   renderSuggestions();
 }
 
@@ -400,15 +455,37 @@ function applyFunction(sector) {
     deleteBeforeCaret(1);
   } else if (fn === 'enter') {
     insertAtCaret('\n');
+  } else if (fn === 'shift') {
+    applyShiftTap();
+  }
+}
+
+function applyShiftTap() {
+  const textCtx = parseTextContext(typedText, caret);
+  if (textCtx.prefix) {
+    // Mid-word: cycle the active word around the caret (lower -> Title -> UPPER -> lower).
+    const word = typedText.slice(textCtx.replaceStart, textCtx.replaceEnd);
+    const cycled = cycleWordCase(word);
+    if (cycled !== word) {
+      typedText = typedText.slice(0, textCtx.replaceStart) + cycled + typedText.slice(textCtx.replaceEnd);
+    }
+    shiftArmed = false;
+  } else {
+    // Word start: toggle one-shot uppercase for the next letter or chip.
+    shiftArmed = !shiftArmed;
   }
 }
 
 // Guard against async loadExtWords() / loadTrigrams() calling
 // replaceChildren() while a thumb is pressed on a suggestion chip,
 // which detaches the pressed <button> before pointerup and drops the
-// native click event.
+// native click event. Also tracks vertical swipe-up (>= 18 px) on a
+// chip to preview and commit its capitalized or ALL-CAPS form.
+const CHIP_SWIPE_PX = 18;
 let chipPointerId = null;
 let chipPressSeq = 0;
+let chipDrag = null; // { pointerId, button, baseWord, promotedWord, y0, swiped }
+let suppressChipClick = false;
 let suggestionsDirty = false;
 
 function renderSuggestions() {
@@ -416,13 +493,15 @@ function renderSuggestions() {
   const textCtx = parseTextContext(typedText, caret);
   currentWord = textCtx.prefix;
   const words = predictor.predict(textCtx.prefix, 6, textCtx);
+  const capChips = shiftArmed && !textCtx.prefix;
   // DOM building, not innerHTML: the verbatim chip echoes typed text,
   // and the future personal dictionary echoes learned text.
   suggestionsEl.replaceChildren(...words.map((w) => {
+    const display = capChips && w === w.toLowerCase() ? capitalizeFirst(w) : w;
     const b = document.createElement('button');
     b.type = 'button';
-    b.dataset.word = w;
-    b.textContent = w;
+    b.dataset.word = display;
+    b.textContent = display;
     return b;
   }));
 }
@@ -457,59 +536,102 @@ function renderOutput() {
   caretEl.scrollIntoView({ block: 'nearest' });
 }
 
-suggestionsEl.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0) return;
-  if (e.target.closest?.('button[data-word]')) {
-    chipPointerId = e.pointerId;
-    chipPressSeq++;
-  }
-});
-window.addEventListener('pointerup', (e) => {
-  if (e.pointerId !== chipPointerId) return;
-  const seq = chipPressSeq;
-  // Defer past the synchronous click that follows pointerup so the
-  // pressed <button> stays attached through click dispatch.
-  setTimeout(() => {
-    if (chipPointerId !== null && chipPressSeq === seq) {
-      chipPointerId = null;
-      if (suggestionsDirty) renderSuggestions();
-    }
-  }, 0);
-});
-window.addEventListener('pointercancel', (e) => {
-  if (e.pointerId !== chipPointerId) return;
-  chipPointerId = null;
-  if (suggestionsDirty) renderSuggestions();
-});
-window.addEventListener('blur', () => {
-  if (chipPointerId === null) return;
-  chipPointerId = null;
-  if (suggestionsDirty) renderSuggestions();
-});
-
-suggestionsEl.addEventListener('click', (e) => {
-  const rawWord = e.target.closest?.('button[data-word]')?.dataset.word ?? e.target.dataset?.word;
+function acceptChip(rawWord) {
   if (!rawWord) return;
   chipPointerId = null;
+  chipDrag = null;
   suggestionsDirty = false;
   const accepted = applyAcceptedSuggestion(typedText, caret, rawWord);
   learnTracker.onReplace(accepted.replaceStart);
   typedText = accepted.text;
   caret = accepted.caret;
+  shiftArmed = false;
   learnTracker.commitFromText(typedText, caret, accepted.spanWords);
   syncCurrentWord();
+  syncAutoCap();
   renderSuggestions();
   renderOutput();
+  draw();
+}
+
+function cancelChipDrag() {
+  if (chipDrag) {
+    chipDrag.button.textContent = chipDrag.baseWord;
+    chipDrag.button.classList.remove('swipe-cap');
+    chipDrag = null;
+  }
+  chipPointerId = null;
+  if (suggestionsDirty) renderSuggestions();
+}
+
+suggestionsEl.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  const button = e.target.closest?.('button[data-word]');
+  if (!button) return;
+  const baseWord = button.dataset.word;
+  chipPointerId = e.pointerId;
+  chipPressSeq++;
+  chipDrag = {
+    pointerId: e.pointerId,
+    button,
+    baseWord,
+    promotedWord: promoteChipCase(baseWord),
+    y0: e.clientY,
+    swiped: false,
+  };
+  try { button.setPointerCapture(e.pointerId); } catch {}
+});
+window.addEventListener('pointermove', (e) => {
+  if (!chipDrag || e.pointerId !== chipDrag.pointerId) return;
+  const swiped = (chipDrag.y0 - e.clientY) >= CHIP_SWIPE_PX;
+  if (swiped !== chipDrag.swiped) {
+    chipDrag.swiped = swiped;
+    chipDrag.button.textContent = swiped ? chipDrag.promotedWord : chipDrag.baseWord;
+    chipDrag.button.classList.toggle('swipe-cap', swiped);
+  }
+});
+window.addEventListener('pointerup', (e) => {
+  if (e.pointerId !== chipPointerId) return;
+  const drag = chipDrag;
+  chipDrag = null;
+  chipPointerId = null;
+  if (!drag) {
+    if (suggestionsDirty) renderSuggestions();
+    return;
+  }
+  drag.button.classList.remove('swipe-cap');
+  drag.button.textContent = drag.baseWord;
+  // Suppress the native click that follows pointerup so the chip
+  // commits once, while keeping click working for keyboard or .click().
+  suppressChipClick = true;
+  setTimeout(() => { suppressChipClick = false; }, 0);
+  acceptChip(drag.swiped ? drag.promotedWord : drag.baseWord);
+});
+window.addEventListener('pointercancel', (e) => {
+  if (e.pointerId !== chipPointerId) return;
+  cancelChipDrag();
+});
+window.addEventListener('blur', () => {
+  if (chipPointerId === null) return;
+  cancelChipDrag();
+});
+
+suggestionsEl.addEventListener('click', (e) => {
+  if (suppressChipClick) return;
+  const rawWord = e.target.closest?.('button[data-word]')?.dataset.word ?? e.target.dataset?.word;
+  if (!rawWord) return;
+  acceptChip(rawWord);
 });
 
 // Display string a commit would type, with its real case: lowercase
-// normally, uppercase when the capital loop is in effect. The static map
-// draws uppercase for looks; the live preview must not lie about case.
+// normally, uppercase when the capital loop or one-shot shift is active.
+// The static map draws uppercase for looks; the live preview must not
+// lie about case.
 function letterOf(commit) {
   if (!commit) return null;
   const l = letterAt(layout, commit.sector, commit.direction, commit.crossings);
   if (!l) return null;
-  return commit.capital ? l.toUpperCase() : l;
+  return (commit.capital || shiftArmed) ? l.toUpperCase() : l;
 }
 
 const SECTOR_MID = { E: 0, S: 90, W: 180, N: 270 };
@@ -615,15 +737,36 @@ function draw() {
     ctx.fillText(sector, center.x + cornerR * Math.cos(rad), center.y + cornerR * Math.sin(rad));
   }
 
-  // Function hints: tap glyphs for E and S, the caret-glide glyph for N.
-  ctx.font = '15px sans-serif';
-  ctx.fillStyle = colors.muted;
+  // Function hints: tap glyphs for E, S, and W, the caret-glide glyph for N.
   const fnR = armLength * 0.78;
   for (const [sector, glyph] of Object.entries(FUNCTION_GLYPHS)) {
     const rad = (SECTOR_MID[sector] * Math.PI) / 180;
-    ctx.fillText(glyph, center.x + fnR * Math.cos(rad), center.y + fnR * Math.sin(rad));
+    const gx = center.x + fnR * Math.cos(rad);
+    const gy = center.y + fnR * Math.sin(rad);
+    if (sector === 'W' && shiftArmed) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(gx, gy, 13, 0, Math.PI * 2);
+      ctx.fillStyle = colors.path;
+      ctx.globalAlpha = pv ? 0.12 : 0.18;
+      ctx.fill();
+      ctx.strokeStyle = colors.path;
+      ctx.lineWidth = 1.5;
+      ctx.globalAlpha = pv ? 0.4 : 0.85;
+      ctx.stroke();
+      ctx.font = 'bold 16px sans-serif';
+      ctx.fillStyle = colors.path;
+      ctx.globalAlpha = pv ? 0.45 : 1;
+      ctx.fillText(glyph, gx, gy);
+      ctx.restore();
+    } else {
+      ctx.font = '15px sans-serif';
+      ctx.fillStyle = colors.muted;
+      ctx.fillText(glyph, gx, gy);
+    }
   }
   ctx.globalAlpha = 1;
+  canvas.dataset.shift = shiftArmed ? '1' : '0';
 
   // Fading finger trail, drawn before the preview letters so they stay
   // readable on top of it. Each segment's opacity and width follow its
@@ -823,6 +966,7 @@ function updateGlide(x, y) {
     caret = Math.max(0, Math.min(typedText.length, glide.caret0 + steps));
   }
   syncCurrentWord();
+  syncAutoCap();
   renderSuggestions();
   renderOutput();
 }
@@ -895,6 +1039,7 @@ canvas.addEventListener('pointercancel', (e) => {
     trailRaf = null;
   }
   syncCurrentWord();
+  syncAutoCap();
   renderSuggestions();
   renderOutput();
   draw();
@@ -1124,13 +1269,31 @@ sectorColorsEl.addEventListener('change', () => {
   draw();
 });
 
+if (autoCapEl) {
+  autoCapEl.checked = autoCapEnabled;
+  autoCapEl.addEventListener('change', () => {
+    autoCapEnabled = autoCapEl.checked;
+    try { localStorage.setItem(AUTO_CAP_KEY, autoCapEnabled ? '1' : '0'); } catch {}
+    if (autoCapEnabled) {
+      syncAutoCap();
+    } else {
+      shiftArmed = false;
+    }
+    renderSuggestions();
+    draw();
+  });
+}
+
 clearButton.addEventListener('click', () => {
   learnTracker.flush();
   typedText = '';
   caret = 0;
   currentWord = '';
+  shiftArmed = false;
+  syncAutoCap();
   renderOutput();
   renderSuggestions();
+  draw();
 });
 
 // Copy to clipboard: a finger-made selection wins over the whole text.
@@ -1177,10 +1340,13 @@ function typeFromPanel(text) {
   // A panel character ends the current word for prediction, and a
   // period must not appear from a space tapped before it.
   lastSpaceTapAt = 0;
+  shiftArmed = false;
   learnTracker.commitFromText(typedText, caret);
   syncCurrentWord();
+  syncAutoCap();
   renderSuggestions();
   renderOutput();
+  draw();
 }
 
 function editFromPanel(action) {
@@ -1192,12 +1358,15 @@ function editFromPanel(action) {
     insertAtCaret('\n');
   }
   lastSpaceTapAt = 0;
+  shiftArmed = false;
   learnTracker.commitFromText(typedText, caret);
   // A backspace can uncover a word, so the prefix is re-read like any
   // other edit.
   syncCurrentWord();
+  syncAutoCap();
   renderSuggestions();
   renderOutput();
+  draw();
 }
 
 async function setPanel(name) {
@@ -1280,6 +1449,7 @@ resize();
 let savedTheme = null;
 try { savedTheme = localStorage.getItem(THEME_KEY); } catch {}
 themeEl.value = THEMES[savedTheme] ? savedTheme : DEFAULT_THEME;
+syncAutoCap();
 applyTheme(themeEl.value);
 rebuildLayout(); // also validates the initial layout
 renderOutput();
