@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
 using QType.Engine;
@@ -85,7 +86,29 @@ public sealed class TypingCoordinator : IDisposable
     private readonly object _excludeLock = new();
     private readonly HashSet<uint> _swallowedVks = [];
     private readonly object _swallowLock = new();
-    private readonly HashSet<string> _suppressedAutoFixWords = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SessionWordSet _suppressedAutoFixWords = new();
+
+    private sealed class SessionWordSet
+    {
+        private readonly ConcurrentDictionary<string, byte> _map = new(StringComparer.OrdinalIgnoreCase);
+
+        public void Add(string? word)
+        {
+            if (!string.IsNullOrWhiteSpace(word))
+                _map[word.Trim()] = 1;
+        }
+
+        public void Remove(string? word)
+        {
+            if (!string.IsNullOrWhiteSpace(word))
+                _map.TryRemove(word.Trim(), out _);
+        }
+
+        public bool Contains(string? word) =>
+            !string.IsNullOrWhiteSpace(word) && _map.ContainsKey(word.Trim());
+
+        public void Clear() => _map.Clear();
+    }
 
     private volatile ShortcutConfig _shortcutConfig = new();
     private volatile CompiledShortcuts _shortcuts = new ShortcutConfig().Compile();
@@ -911,7 +934,89 @@ public sealed class TypingCoordinator : IDisposable
             IsPositive: true));
     }
 
-    public void DismissLookback() => ClearActiveLookback();
+    public void DismissLookback()
+    {
+        if (_activeLookback is { } lb)
+            _suppressedAutoFixWords.Add(lb.OriginalWord);
+        ClearActiveLookback();
+        RefreshDraftGuardAfterSuppressionAsync();
+    }
+
+    public void NotifyLookbackWindowHidden()
+    {
+        _lookbackActive = false;
+        _lookbackHasFix = false;
+    }
+
+    public void NotifyDraftReviewWindowHidden()
+    {
+        _draftReviewVisible = false;
+        _draftIssueCount = 0;
+    }
+
+    private void DismissPopupsAndIgnoreCurrentWord()
+    {
+        // Bump generation so any in-flight background prediction cannot re-open the
+        // dismissed popup or re-arm Space auto-fix right after the user pressed Esc.
+        Interlocked.Increment(ref _predictGeneration);
+        _spaceAutoFixPending = false;
+        _hasActionableTop = false;
+        _currentSuggestionCount = 0;
+
+        if (_activeLookback is { } lb)
+            _suppressedAutoFixWords.Add(lb.OriginalWord);
+
+        var parsed = _session.ParseCurrent();
+        if (parsed.Prefix.Length >= 2)
+            _suppressedAutoFixWords.Add(parsed.Prefix);
+
+        ClearActiveLookback();
+        DismissRequested?.Invoke();
+        RefreshDraftGuardAfterSuppressionAsync();
+    }
+
+    private IReadOnlyList<DraftTypoIssue> FilterUnsuppressedIssues(IReadOnlyList<DraftTypoIssue> issues)
+    {
+        if (issues.Count == 0) return issues;
+        List<DraftTypoIssue>? filtered = null;
+        for (int i = 0; i < issues.Count; i++)
+        {
+            if (_suppressedAutoFixWords.Contains(issues[i].OriginalWord))
+            {
+                filtered ??= [.. issues.Take(i)];
+            }
+            else
+            {
+                filtered?.Add(issues[i]);
+            }
+        }
+        return filtered ?? issues;
+    }
+
+    private void RefreshDraftGuardAfterSuppressionAsync()
+    {
+        if (!_protoChatSendGuard && !_protoDraftReview)
+        {
+            _draftHasUnreviewedTypos = false;
+            return;
+        }
+
+        string fullBuffer = _session.BufferText;
+        if (string.IsNullOrWhiteSpace(fullBuffer))
+        {
+            _draftHasUnreviewedTypos = false;
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            var remaining = FilterUnsuppressedIssues(_engine.ScanDraft(fullBuffer, includeTrailingPartialWord: true));
+            _dispatcher.BeginInvoke(() =>
+            {
+                _draftHasUnreviewedTypos = remaining.Count > 0;
+            });
+        });
+    }
 
     private void SetActiveLookback(LookbackTypoState state)
     {
@@ -1043,7 +1148,7 @@ public sealed class TypingCoordinator : IDisposable
         if (spaces < 2) return;
 
         _idleScannedSnapshot = draft;
-        var issues = _engine.ScanDraft(draft, includeTrailingPartialWord: true);
+        var issues = FilterUnsuppressedIssues(_engine.ScanDraft(draft, includeTrailingPartialWord: true));
         if (issues.Count > 0)
         {
             ClearActiveLookback();
@@ -1054,7 +1159,7 @@ public sealed class TypingCoordinator : IDisposable
     private void OpenSendGuardReview()
     {
         string draft = _session.BufferText;
-        var issues = _engine.ScanDraft(draft, includeTrailingPartialWord: true);
+        var issues = FilterUnsuppressedIssues(_engine.ScanDraft(draft, includeTrailingPartialWord: true));
         if (issues.Count == 0)
         {
             // False alarm race: let the Enter go straight through.
@@ -1078,8 +1183,14 @@ public sealed class TypingCoordinator : IDisposable
         _caretTracker.RequestProbe(includeContextSync: false);
     }
 
-    public void CloseDraftReview(bool markReviewed = false)
+    public void CloseDraftReview(bool markReviewed = false, bool suppressIssuesForSession = false)
     {
+        if (suppressIssuesForSession && _activeDraftReview is { } active)
+        {
+            foreach (var issue in active.Issues)
+                _suppressedAutoFixWords.Add(issue.OriginalWord);
+        }
+
         if (markReviewed)
         {
             _reviewedDraftSnapshot = _session.BufferText;
@@ -1362,8 +1473,30 @@ public sealed class TypingCoordinator : IDisposable
                 _overlayVisible = false;
                 _lookbackActive = false;
                 _draftReviewVisible = false;
+                _spaceAutoFixPending = false;
+                _undoAutoFixPending = false;
                 _autoSpacePending = false;
                 _dispatcher.BeginInvoke(SnoozeCurrentTargetApp);
+                return (IntPtr)1;
+            }
+
+            // If Space auto-fix just replaced the user's word and they instinctively press Esc,
+            // revert back to their original word and suppress re-fixing it for this session.
+            if (_undoAutoFixPending)
+            {
+                SwallowKey(vk);
+                _undoAutoFixPending = false;
+                _emojiMode = false;
+                _overlayVisible = false;
+                _lookbackActive = false;
+                _spaceAutoFixPending = false;
+                _autoSpacePending = false;
+                _dispatcher.BeginInvoke(() =>
+                {
+                    PerformAutoFixUndo(reopenLookback: false);
+                    ClearActiveLookback();
+                    DismissRequested?.Invoke();
+                });
                 return (IntPtr)1;
             }
 
@@ -1371,7 +1504,8 @@ public sealed class TypingCoordinator : IDisposable
             {
                 SwallowKey(vk);
                 _draftReviewVisible = false;
-                _dispatcher.BeginInvoke(() => CloseDraftReview(markReviewed: true));
+                _spaceAutoFixPending = false;
+                _dispatcher.BeginInvoke(() => CloseDraftReview(markReviewed: true, suppressIssuesForSession: true));
                 return (IntPtr)1;
             }
 
@@ -1381,12 +1515,9 @@ public sealed class TypingCoordinator : IDisposable
                 _emojiMode = false;
                 _overlayVisible = false;
                 _lookbackActive = false;
+                _spaceAutoFixPending = false;
                 _autoSpacePending = false;
-                _dispatcher.BeginInvoke(() =>
-                {
-                    ClearActiveLookback();
-                    DismissRequested?.Invoke();
-                });
+                _dispatcher.BeginInvoke(DismissPopupsAndIgnoreCurrentWord);
                 return (IntPtr)1;
             }
         }
@@ -1826,6 +1957,8 @@ public sealed class TypingCoordinator : IDisposable
             return;
 
         string word = committed.Prefix;
+        if (_suppressedAutoFixWords.Contains(word))
+            return;
         int wordStart = committed.ReplaceStart;
         bool isTech = committed.IsTechnical;
         var ctx = new PredictionContext
@@ -1914,7 +2047,7 @@ public sealed class TypingCoordinator : IDisposable
         _caretTracker.RequestProbe(includeContextSync: false);
     }
 
-    private void PerformAutoFixUndo()
+    private void PerformAutoFixUndo(bool reopenLookback = true)
     {
         var rec = _session.LastAutoFix;
         _session.ClearAutoFix();
@@ -1933,10 +2066,10 @@ public sealed class TypingCoordinator : IDisposable
         FeedbackToastRequested?.Invoke(new FeedbackToastEvent(
             "REVERTED",
             rec.OriginalWord,
-            _protoLookbackWhisper ? "Alt+L to save word" : "kept original",
+            reopenLookback && _protoLookbackWhisper ? "Alt+L to save word" : "kept original",
             IsPositive: false));
 
-        if (_protoLookbackWhisper)
+        if (reopenLookback && _protoLookbackWhisper)
         {
             int wordStart = Math.Max(0, _session.BufferText.Length - restore.Length);
             SetActiveLookback(new LookbackTypoState(
@@ -2036,7 +2169,7 @@ public sealed class TypingCoordinator : IDisposable
                     }
                 }
             }
-            else if (useLegacyAutoFix)
+            else if (useLegacyAutoFix && !_suppressedAutoFixWords.Contains(parsed.Prefix))
             {
                 canAutoFix = _engine.TryAutoFixOnSpace(snap, out fixCandidate);
             }
@@ -2046,7 +2179,7 @@ public sealed class TypingCoordinator : IDisposable
             bool hasDraftTypos = false;
             if (checkDraft && !string.IsNullOrWhiteSpace(fullBuffer) && fullBuffer != reviewedSnap)
             {
-                var draftIssues = _engine.ScanDraft(fullBuffer, includeTrailingPartialWord: true);
+                var draftIssues = FilterUnsuppressedIssues(_engine.ScanDraft(fullBuffer, includeTrailingPartialWord: true));
                 hasDraftTypos = draftIssues.Count > 0;
             }
 
