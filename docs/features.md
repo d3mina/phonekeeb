@@ -5,8 +5,8 @@ feature spec for the future Swift rewrite. Every behavior, rule, and
 tuned constant must be stated here in words, not only in code: when
 the port happens, this file is the contract. Update it in the same
 change set as any behavior change. The concept, prior art, and
-research live in `gesture-keyboard-handoff.md`; sources are listed in
-`CLAUDE.md`.
+research live in `docs/gesture-keyboard-handoff.md`; sources are listed in
+`GEMINI.md`.
 
 ## Gesture alphabet
 
