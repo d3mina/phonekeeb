@@ -35,14 +35,20 @@ that file before design work.
 - `layouts.js` and `themes.js` are data registries. Each is the single
   file to edit for its concern; dropdowns, validation, and tests read
   from them. Contrast floors for themes live in `tests/themes-unit.mjs`.
-- Five pages, each with its own entry script: `index.html`/`main.js`
-  (the keyboard), `cards.html`/`cards.js` (the study cards),
-  `game.html`/`game.js` (the recall drill), and
+- Six interactive pages plus static guides, each with its own entry
+  script: `index.html`/`main.js` (the 8pen keyboard, wired to
+  `gesture-channel.js`), `cards.html`/`cards.js` (the study cards),
+  `game.html`/`game.js` (the letter and word-flow recall drill),
   `dictionary.html`/`dictionary.js` (inspect and edit what the
-  keyboard learned), and `bench.html`/`bench.js` (strip latency on the
-  phone itself, the twin of `tools/bench-predict.mjs`; vocabulary size
-  is a latency question first, so both harnesses split the numbers by
-  prefix length). The dictionary page keeps every mutation in
+  keyboard learned, plus import/reset local `IndexedDB` personal
+  `MiniLM` `.bin` weights via `personal-lm-store.js`),
+  `bench.html`/`bench.js` (strip latency on the phone itself, the twin
+  of `tools/bench-predict.mjs`; vocabulary size is a latency question
+  first, so both harnesses split the numbers by prefix length), and
+  `qwerty.html`/`qwerty.js` (standalone physical-keyboard playground
+  over `engine/`). `personalization-guide.html` documents the offline
+  `.NET 11` personal-corpus pipeline (`tools/personal-sources-exports/`,
+  `tools/personal-typos/`, `tools/personal-build/`). The dictionary page keeps every mutation in
   `PersonalModel` (`engine/prediction.js`, re-exported with
   `findTypoSuspects` from `engine/index.js`) so the editing rules port to
   Swift with the model; the page only decides what to show. The keyboard page
@@ -156,6 +162,12 @@ that file before design work.
   2026-08-29. Read it with the Apple note before direction 8 work, and
   before direction 5, which it answers negatively. The server address is
   the user's own machine and stays out of the repo.
+- `droneboard-research.md` and `droneboard-campaign-report.md` record
+  the `jooray/droneboard` (`v0.3.2`) comparative study, the 12-bug
+  `b43` audit, the `aspell` vs `Harper` vs LibreOffice `hunspell cs_CZ`
+  spellcheck benchmarks, and everything shipped across PRs `#1` to `#12`
+  (`b43` to `b52`), followed by the open Track A (`engine/` and desktop
+  extension) and Track B (`phonekeeb` 8pen wheel) directions.
 
 ## Working mode
 
@@ -173,9 +185,9 @@ that file before design work.
   anything unexpected as someone else's work: leave it unstaged, read it in
   case it is meant as input, and say so in the reply.
 - Before each push that touches JS or CSS, bump every `?v=` number across
-  all five HTML pages (`index.html`, `cards.html`, `game.html`,
-  `dictionary.html`, and `bench.html`), plus the `BUILD` constant in
-  `sw.js`, to the same next value (grep for `?v=`). GitHub Pages caches
+  all six HTML pages (`index.html`, `cards.html`, `game.html`,
+  `dictionary.html`, `bench.html`, and `qwerty.html`), plus the `BUILD`
+  constant in `sw.js`, to the same next value (grep for `?v=`). GitHub Pages caches
   assets for 10 minutes and phones have no hard refresh; without the
   bump a phone can mix modules from two pushes, and without the `sw.js`
   bump installed phones never fetch the new build. The loaded build

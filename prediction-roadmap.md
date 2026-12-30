@@ -94,7 +94,9 @@ and the remaining gaps inside each layer are the map.
   minutes of CPU training.
 
 Numbers and method: `czech-lm-research.md`, `word-prediction-research.md`,
-`prediction-game-analysis.md`.
+`prediction-game-analysis.md`, `droneboard-research.md`, and
+`droneboard-campaign-report.md` (which summarizes all PRs `#1` to `#12`
+shipped from `b43` to `b52` and the open Track A / Track B directions).
 
 ## Directions from here
 
