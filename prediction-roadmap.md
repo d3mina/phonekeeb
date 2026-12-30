@@ -61,7 +61,7 @@ and the remaining gaps inside each layer are the map.
 
 | Layer | What it does | Our state |
 |---|---|---|
-| 1. Input model | Each input event becomes a distribution over intended letters | Pluggable `typoScorer` hook shipped; default channel is a generic 1-edit + swap string model (gesture/QWERTY spatial channel open) |
+| 1. Input model | Each input event becomes a distribution over intended letters | **Shipped (`gesture-channel.js` + `commit.obs`)**: continuous 8pen wheel geometry scorer plugged into `Predictor({ typoScorer })` outside `engine/`; generic 1-edit + swap fallback (`defaultTypoScorer`) when stroke observations are absent |
 | 2. Candidate generation | Prefix trie plus edits, plus word-boundary nodes | Prefix scan + 1 edit + SymSpell 60k ext typo index + 2-word missing-space split repair (continuous multi-word stream open) |
 | 3. Context LM | n-gram over committed words | Dual exact+folded heads, wide pruned bigrams (`15k/25k` heads, `30k/50k` targets, cap 48), unseen-mass gamma + `q_min` upper bounds |
 | 4. Personal layer | Counts from the user's own typing, with decay | **Shipped**: live settled learning, decay, editing, typo queue, `.NET 11` export/hygiene pipeline (`personal-sources-exports/`, `personal-typos/`), offline `PersonalModel` v2 + `StripedLM` builder (`personal-build/`), and local `IndexedDB` `.bin` import |
@@ -144,11 +144,38 @@ One thing the store now provides for free: the commit history and the
 typo queue are the corrections log that direction 4 needs for per-user
 calibration. Half of that data pipeline already exists.
 
-**4. Build a gesture-aware input model.** The largest untouched axis, and
-the one nobody else can copy. Our errors are not neighbour taps. They are
-crossing-count slips and sector misses, and `gesture-decoder.js` already
-computes the continuous quantities that predict them. Full analysis and
-staged plan: `gesture-input-model.md`.
+**4. Build a gesture-aware input model. Shipped 2026-12-30.**
+`gesture-decoder.js` now emits a pure, DOM-free `commit.obs` stroke
+observation on every committed letter (`entryMarginDeg`,
+`adjEntrySector`, `entryBias`, `commitMarginDeg`, `commitBias`,
+`excursionMinusDeg`, `excursionPlusDeg`, `entryRadius`, `minRadius`,
+`maxRadius`, `commitRadius`, `deadZoneRadius`, `backtrack`, `gap`).
+Outside `engine/`, `gesture-channel.js` translates those continuous
+wheel-geometry margins into per-position letter likelihood ratios
+(`commitSigmaDeg: 13`, `entrySigmaDeg: 13`, radius-scaled and
+backtrack-widened, `maxRatio: 0.95`, `cleanFallbackMult: 0.0015`,
+`noisyFallbackMult: 0.005`) via `GestureWordBuffer` and
+`createGestureTypoScorer`, wired into `main.js` through
+`Predictor({ typoScorer })`.
+
+Measured on held-out EN and CS OpenSubtitles words through the real
+`GestureDecoder` (`NO_LM=1 node tools/eval-gesture-channel.mjs --max 1000`,
+`urza-layout`, `defaultTypoScorer -> gestureTypoScorer`):
+
+| Condition | EN hit@1 (delta) | EN hit@6 (delta) | CS hit@1 (delta) | CS hit@6 (delta) |
+|---|---|---|---|---|
+| Clean (`0d`) | `66.00% -> 67.70%` (`+1.70pp`, `p=1.5e-5`) | `87.20% -> 88.20%` (`+1.00pp`) | `42.60% -> 43.80%` (`+1.20pp`, `p=0.0005`) | `67.00% -> 67.50%` (`+0.50pp`) |
+| Gaussian `22d` | `63.60% -> 66.40%` (`+2.80pp`, `p=7.7e-7`) | `84.40% -> 86.70%` (`+2.30pp`) | `41.00% -> 43.40%` (`+2.40pp`, `p=1.2e-7`) | `64.80% -> 66.10%` (`+1.30pp`) |
+| Gaussian `28d` | `59.10% -> 65.80%` (`+6.70pp`, `p=6.8e-17`) | `78.50% -> 84.70%` (`+6.20pp`) | `38.30% -> 42.30%` (`+4.00pp`, `p=4.2e-9`) | `59.30% -> 63.30%` (`+4.00pp`) |
+| Targeted crossing graze | `44.70% -> 63.80%` (`+19.10pp`, `p=6.4e-58`) | `61.60% -> 79.40%` (`+17.80pp`) | `23.90% -> 40.10%` (`+16.20pp`, `p=3.4e-49`) | `36.70% -> 55.20%` (`+18.50pp`) |
+| Targeted entry graze | `43.44% -> 62.90%` (`+19.46pp`, `p=2.9e-39`) | `59.58% -> 78.73%` (`+19.16pp`) | `23.04% -> 38.41%` (`+15.36pp`, `p=6.2e-33`) | `35.70% -> 53.49%` (`+17.78pp`) |
+
+On Gaussian `22d` / `28d` slip rows, slip-hit@1 climbs from
+`44.09% -> 64.52%` (`+20.43pp`) and `36.73% -> 62.45%` (`+25.71pp`) in
+EN, and `23.81% -> 42.86%` (`+19.05pp`) and `18.53% -> 35.78%`
+(`+17.24pp`) in CS; `KSS@6` rises `+0.39pp / +1.37pp / +2.55pp` EN and
+`+0.40pp / +0.58pp / +2.11pp` CS across clean / `22d` / `28d`. Design
+notes: `gesture-input-model.md`.
 
 **5. Add a small neural LM mix. Shipped 2026-12-10.** Pure post-hoc
 re-ranking of the n-gram strip's top 6 failed when tested with a general

@@ -131,7 +131,7 @@ h1 {
 .controls {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 6px 10px;
   align-items: center;
   font-size: 13px;
 }
@@ -294,6 +294,18 @@ main {
   text-align: center;
   /* The container is pointer-events: none (see #suggestions). */
   pointer-events: auto;
+  /* Keep vertical swipe-up gestures from scrolling the page on touch. */
+  touch-action: none;
+  transition: transform 0.08s ease, border-color 0.08s ease, color 0.08s ease;
+}
+
+/* Live visual feedback while dragging upward on a suggestion chip to
+   commit its capitalized or all-caps form. */
+#suggestions button.swipe-cap {
+  transform: translateY(-6px);
+  border-color: var(--trail);
+  color: var(--trail);
+  font-weight: 600;
 }
 
 /* Copy button, in the corner pocket the wheel leaves free: the wheel

@@ -11,7 +11,7 @@
 // .wedge, .preview, .stroke, .start, .head, .maplet) plus a
 // .hue-{sector} class for the landing-sector color; see cards.html.
 
-import { FIRST_ARM, landingSector } from './layout.js';
+import { FIRST_ARM, landingSector, flowJoin } from './layout.js';
 
 export const SIZE = 200;
 const C = SIZE / 2;
@@ -147,5 +147,86 @@ export function cardSvg({ letter, sector, direction, crossings }) {
     // Painted last, with a panel-colored halo (cards.html), because the
     // one-crossing loop runs right past the letter's position.
     `<text class="maplet hue-${landing}" x="${px(lx)}" y="${px(ly)}" dy=".36em">${esc(letter.toUpperCase())}</text>` +
+    `</svg>`;
+}
+
+// Multi-loop stroke geometry for word-flow drills. Each slot keeps its
+// standard single-letter polyline, its landing sector hue, the flowJoin
+// from the previous letter, and a badge anchor near the loop apex.
+// Repeated slots in the same word (for example "toto") shift their badge
+// position slightly along the loop so sequence numbers stay legible.
+export function wordStrokeData(slots) {
+  const seen = new Map();
+  return slots.map((slot, index) => {
+    const pts = strokePoints(slot.sector, slot.direction, slot.crossings);
+    const landing = landingSector(slot.sector, slot.direction, slot.crossings);
+    const join = index > 0 ? flowJoin(slots[index - 1], slot) : null;
+    const sig = `${slot.sector}:${slot.direction}:${slot.crossings}`;
+    const occ = seen.get(sig) ?? 0;
+    seen.set(sig, occ + 1);
+    const frac = occ === 0 ? 0.5 : occ === 1 ? 0.34 : 0.66;
+    const mid = pts[Math.min(pts.length - 1, Math.max(0, Math.floor((pts.length - 1) * frac)))];
+    const dx = mid[0] - C;
+    const dy = mid[1] - C;
+    const dist = Math.hypot(dx, dy) || 1;
+    const push = slot.crossings === 1 ? 11 : 10;
+    const badge = [
+      Math.max(12, Math.min(SIZE - 12, mid[0] + (dx / dist) * push)),
+      Math.max(12, Math.min(SIZE - 12, mid[1] + (dy / dist) * push)),
+    ];
+    return { index, ...slot, landing, pts, join, badge };
+  });
+}
+
+// Standalone SVG for a multi-letter word flow reveal card. Draws the
+// wheel, subtle center-transit connectors between loops, each letter's
+// colored stroke with direction arrowhead, a start dot on loop 1, and
+// numbered badges (1..N) showing loop order.
+export function wordCardSvg(slots, { display } = {}) {
+  const items = wordStrokeData(slots);
+  const label = display ?? slots.map((s) => s.letter).join('');
+  const arms = [45, 135, 225, 315].map((a) => {
+    const [x0, y0] = at(a, DEAD);
+    const [x1, y1] = at(a, ARM);
+    return `<line class="arm" x1="${px(x0)}" y1="${px(y0)}" x2="${px(x1)}" y2="${px(y1)}" />`;
+  }).join('');
+
+  const bridges = [];
+  for (let i = 1; i < items.length; i++) {
+    const prevEnd = items[i - 1].pts[items[i - 1].pts.length - 1];
+    const nextStart = items[i].pts[0];
+    const cls = items[i].join?.eight ? 'word-join eight' : 'word-join';
+    bridges.push(
+      `<path class="${cls}" d="M${px(prevEnd[0])} ${px(prevEnd[1])} Q${C} ${C} ${px(nextStart[0])} ${px(nextStart[1])}" />`,
+    );
+  }
+
+  const strokes = items.map((item) => {
+    const curve = 'M' + item.pts.map(([x, y]) => `${px(x)} ${px(y)}`).join(' L');
+    return `<path class="stroke word-stroke hue-${item.landing}" d="${curve}" />` +
+      `<path class="head hue-${item.landing}" d="${arrowPath(item.pts)}" />`;
+  }).join('');
+
+  const startDot = items.length
+    ? `<circle class="start hue-${items[0].landing}" cx="${px(items[0].pts[0][0])}" cy="${px(items[0].pts[0][1])}" r="4.5" />`
+    : '';
+
+  const badges = items.map((item) => {
+    const [bx, by] = item.badge;
+    return `<g class="word-badge hue-${item.landing}">` +
+      `<circle class="word-badge-bg" cx="${px(bx)}" cy="${px(by)}" r="7.5" />` +
+      `<text class="word-badge-txt" x="${px(bx)}" y="${px(by)}" dy=".35em">${item.index + 1}</text>` +
+      `</g>`;
+  }).join('');
+
+  const fontSize = label.length <= 2 ? 15 : label.length === 3 ? 12.5 : 10.5;
+  return `<svg viewBox="0 0 ${SIZE} ${SIZE}" role="img" aria-label="Word flow for ${esc(label)}">` +
+    arms +
+    `<circle class="dead" cx="${C}" cy="${C}" r="${DEAD}" />` +
+    bridges.join('') +
+    strokes +
+    startDot +
+    badges +
+    `<text class="preview word-preview" x="${C}" y="${C}" dy=".36em" style="font-size:${fontSize}px">${esc(label)}</text>` +
     `</svg>`;
 }

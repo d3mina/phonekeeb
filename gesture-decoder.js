@@ -61,6 +61,10 @@ export class GestureDecoder {
     this.leftCenter = false; // did this press ever cross out of the dead zone
     this.maxCrossings = 0; // most arms crossed at any point in this excursion
     this.downPoint = null; // where this press landed, for tap detection
+    this.entryRadius = 0;
+    this.minRadius = Infinity;
+    this.maxRadius = 0;
+    this.commitRadius = 0;
   }
 
   distanceAndAngle(x, y) {
@@ -108,7 +112,7 @@ export class GestureDecoder {
     return this.snapshot();
   }
 
-  activate(angle) {
+  activate(angle, dist = 0) {
     this.state = 'active';
     this.leftCenter = true;
     this.maxCrossings = 0;
@@ -116,6 +120,10 @@ export class GestureDecoder {
     this.entrySector = angleToSector(angle);
     this.lastAngle = angle;
     this.cumulativeAngle = 0;
+    this.entryRadius = dist;
+    this.minRadius = dist;
+    this.maxRadius = dist;
+    this.commitRadius = dist;
   }
 
   pointerMove(x, y) {
@@ -127,7 +135,7 @@ export class GestureDecoder {
     if (this.state === 'center') {
       // Hysteresis: leaving needs 15% more distance than returning, so
       // jitter at the dead zone edge cannot spray dip-spaces.
-      if (dist > this.deadZoneRadius * 1.15) this.activate(angle);
+      if (dist > this.deadZoneRadius * 1.15) this.activate(angle, dist);
       return this.snapshot();
     }
 
@@ -149,6 +157,10 @@ export class GestureDecoder {
       this.entrySector = null;
       this.lastAngle = null;
       this.cumulativeAngle = 0;
+      this.entryRadius = 0;
+      this.minRadius = Infinity;
+      this.maxRadius = 0;
+      this.commitRadius = 0;
       this.state = 'center';
       return { ...this.snapshot(), committed };
     }
@@ -156,6 +168,9 @@ export class GestureDecoder {
     const delta = normalizeDelta(angle - this.lastAngle);
     this.cumulativeAngle += delta;
     this.lastAngle = angle;
+    if (dist < this.minRadius) this.minRadius = dist;
+    if (dist > this.maxRadius) this.maxRadius = dist;
+    this.commitRadius = dist;
     this.maxCrossings = Math.max(this.maxCrossings, this.crossings);
     return this.snapshot();
   }
@@ -193,8 +208,62 @@ export class GestureDecoder {
     return { committed };
   }
 
+  // Continuous stroke geometry captured at letter commit time for the
+  // gesture input model (gesture-channel.js). Pure math, no DOM.
+  strokeObservation(commit) {
+    const signed = this.signedCrossings;
+    const entryBin = Math.floor(this.entryShifted / 90);
+    const entryIdx = ((entryBin % 4) + 4) % 4;
+    const entryOffset = this.entryShifted - entryBin * 90;
+    const entryBias = entryOffset <= 45 ? -1 : 1;
+    const entryMarginDeg = entryOffset <= 45 ? entryOffset : 90 - entryOffset;
+    const adjEntrySector = SECTOR_ORDER_CW[(entryIdx + entryBias + 4) % 4];
+
+    const finalUnwrapped = this.entryShifted + this.cumulativeAngle;
+    const finalBin = Math.floor(finalUnwrapped / 90);
+    const finalOffset = finalUnwrapped - finalBin * 90;
+    const excursionMinusDeg = signed > 0 ? finalOffset : 90 - finalOffset;
+    const excursionPlusDeg = signed > 0 ? 90 - finalOffset : finalOffset;
+    const commitMarginDeg = Math.min(excursionMinusDeg, excursionPlusDeg);
+    const commitBias = excursionPlusDeg < excursionMinusDeg ? 1 : -1;
+
+    const rawCrossings = Math.abs(signed);
+    const backtrack = Math.max(0, this.maxCrossings - rawCrossings);
+    const entryScore = Math.min(1, entryMarginDeg / 25);
+    const commitScore = Math.min(1, commitMarginDeg / 25);
+    const backtrackPenalty = backtrack > 0 ? Math.pow(0.65, backtrack) : 1;
+    const radiusFactor = this.deadZoneRadius > 0 && this.maxRadius > 0
+      ? Math.min(1, Math.max(0.6, this.maxRadius / (this.deadZoneRadius * 1.8)))
+      : 1;
+    const gap = Math.max(0, Math.min(1, Math.min(entryScore, commitScore) * backtrackPenalty * radiusFactor));
+
+    return {
+      sector: commit.sector,
+      direction: commit.direction,
+      crossings: commit.crossings,
+      rawCrossings,
+      capital: commit.capital,
+      entryMarginDeg,
+      adjEntrySector,
+      entryBias,
+      commitMarginDeg,
+      commitBias,
+      excursionMinusDeg,
+      excursionPlusDeg,
+      entryRadius: this.entryRadius,
+      minRadius: Number.isFinite(this.minRadius) ? this.minRadius : 0,
+      maxRadius: this.maxRadius,
+      commitRadius: this.commitRadius,
+      deadZoneRadius: this.deadZoneRadius,
+      backtrack,
+      gap,
+    };
+  }
+
   commitLetter() {
-    return commitFor(this.entrySector, this.signedCrossings);
+    const commit = commitFor(this.entrySector, this.signedCrossings);
+    if (!commit) return null;
+    return { ...commit, obs: this.strokeObservation(commit) };
   }
 
   // Live glide preview: for each screen sector, what committing after a
