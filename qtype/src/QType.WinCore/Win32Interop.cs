@@ -361,9 +361,9 @@ public static class Win32Interop
         return ("", false);
     }
 
-    public static void SendTextReplacement(int backspaces, string text, bool releaseAltFirst)
+    public static void SendTextReplacement(int backspaces, string text, bool releaseAltFirst, bool restoreAltAfter = false)
     {
-        var inputs = new List<INPUT>(backspaces * 2 + text.Length * 2 + 6);
+        var inputs = new List<INPUT>(backspaces * 2 + text.Length * 2 + 12);
 
         void AddVk(ushort vk, bool keyUp)
         {
@@ -415,6 +415,9 @@ public static class Win32Interop
             });
         }
 
+        bool lAltHeld = releaseAltFirst && IsKeyDown(VK_LMENU);
+        bool rAltHeld = releaseAltFirst && IsKeyDown(VK_RMENU);
+
         // Mask the Alt press with unassigned VK 0xE8 before releasing Alt so Win32 apps
         // (Notepad, Word, Explorer) treat Alt+1..9 as a chord instead of focusing the menu bar,
         // and never turn our injected Backspaces into Alt+Backspace (Undo).
@@ -423,8 +426,8 @@ public static class Win32Interop
             const ushort VK_MENU_MASK = 0xE8;
             AddVk(VK_MENU_MASK, keyUp: false);
             AddVk(VK_MENU_MASK, keyUp: true);
-            if (IsKeyDown(VK_LMENU)) AddVk(VK_LMENU, keyUp: true);
-            if (IsKeyDown(VK_RMENU)) AddVk(VK_RMENU, keyUp: true);
+            if (lAltHeld) AddVk(VK_LMENU, keyUp: true);
+            if (rAltHeld) AddVk(VK_RMENU, keyUp: true);
             if (IsKeyDown(VK_MENU)) AddVk(VK_MENU, keyUp: true);
         }
 
@@ -450,11 +453,62 @@ public static class Win32Interop
         if (lShiftHeld) AddVk(VK_LSHIFT, keyUp: false);
         if (rShiftHeld) AddVk(VK_RSHIFT, keyUp: false);
 
+        // When keeping Alt held for rapid multi-emoji insertion (hold Alt, tap 2, 2, 2),
+        // restore physical Alt state and re-mask with 0xE8 so releasing Alt later still
+        // never activates the foreground window's menu bar.
+        if (restoreAltAfter && (lAltHeld || rAltHeld))
+        {
+            const ushort VK_MENU_MASK = 0xE8;
+            if (lAltHeld) AddVk(VK_LMENU, keyUp: false);
+            if (rAltHeld) AddVk(VK_RMENU, keyUp: false);
+            AddVk(VK_MENU_MASK, keyUp: false);
+            AddVk(VK_MENU_MASK, keyUp: true);
+        }
+
         if (inputs.Count > 0)
         {
             var arr = inputs.ToArray();
             _ = SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
         }
+    }
+
+    // Sends unassigned VK 0xE8 while Alt is held so releasing Alt after a swallowed
+    // Alt+<key> shortcut (like Alt+M) never focuses the foreground app's menu bar.
+    public static void MaskAltMenuActivation()
+    {
+        const ushort VK_MENU_MASK = 0xE8;
+        var inputs = new INPUT[]
+        {
+            new()
+            {
+                type = INPUT_KEYBOARD,
+                U = new InputUnion
+                {
+                    ki = new KEYBDINPUT
+                    {
+                        wVk = VK_MENU_MASK,
+                        wScan = 0,
+                        dwFlags = 0,
+                        dwExtraInfo = InjectedTag,
+                    },
+                },
+            },
+            new()
+            {
+                type = INPUT_KEYBOARD,
+                U = new InputUnion
+                {
+                    ki = new KEYBDINPUT
+                    {
+                        wVk = VK_MENU_MASK,
+                        wScan = 0,
+                        dwFlags = KEYEVENTF_KEYUP,
+                        dwExtraInfo = InjectedTag,
+                    },
+                },
+            },
+        };
+        _ = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
     }
 }
 

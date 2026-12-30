@@ -49,7 +49,13 @@ public sealed class TypingCoordinator : IDisposable
     private volatile bool _hasActionableTop;
     private volatile bool _spaceAutoFixPending;
     private volatile bool _undoAutoFixPending;
+    private volatile bool _emojiMode;
+    private volatile bool _physicalLeftAltDown;
+    private volatile bool _emojiInsertedWhileAltHeld;
 
+    public bool IsEmojiMode => _emojiMode;
+
+    private List<string> _quickEmojis = ["😁", "🤣", "🥹", "❤️", "😭", "😋", "🫠", "😅"];
     private SuggestionSnapshot _currentSnapshot;
     private ScoredSuggestion _pendingSpaceFix;
     private IntPtr _lastForegroundHwnd;
@@ -142,6 +148,62 @@ public sealed class TypingCoordinator : IDisposable
     public void SetOverlayVisible(bool visible)
     {
         _overlayVisible = visible;
+        if (!visible)
+        {
+            _emojiMode = false;
+            _emojiInsertedWhileAltHeld = false;
+        }
+    }
+
+    public void SetQuickEmojis(IEnumerable<string> emojis)
+    {
+        var list = new List<string>();
+        foreach (string raw in emojis)
+        {
+            string trimmed = raw.Trim();
+            if (trimmed.Length > 0 && list.Count < 9)
+                list.Add(trimmed);
+        }
+        if (list.Count == 0)
+            list.AddRange(["😁", "🤣", "🥹", "❤️", "😭", "😋", "🫠", "😅"]);
+        _quickEmojis = list;
+
+        if (_emojiMode)
+            ShowEmojiBar();
+    }
+
+    public void ToggleEmojiMode()
+    {
+        if (_paused || _isPassword || _isExcludedApp) return;
+
+        Win32Interop.MaskAltMenuActivation();
+
+        if (_emojiMode)
+        {
+            _emojiMode = false;
+            _selectedIndex = 0;
+            ClearVolatileFlags();
+            DismissRequested?.Invoke();
+            SchedulePrediction();
+            return;
+        }
+
+        ShowEmojiBar();
+    }
+
+    private void ShowEmojiBar()
+    {
+        _emojiMode = true;
+        _emojiInsertedWhileAltHeld = false;
+        _selectedIndex = 0;
+        _spaceAutoFixPending = false;
+        _undoAutoFixPending = false;
+        _currentSnapshot = SuggestionSnapshot.ForEmojis(_quickEmojis, _engine.Status);
+        _currentSuggestionCount = _currentSnapshot.Items.Count;
+        _hasActionableTop = _currentSnapshot.Items.Count > 0;
+        _overlayVisible = _hasActionableTop;
+        SnapshotUpdated?.Invoke(_currentSnapshot);
+        _caretTracker.RequestProbe(includeContextSync: false);
     }
 
     public void SetPaused(bool paused)
@@ -250,6 +312,35 @@ public sealed class TypingCoordinator : IDisposable
         if (index < 0 || index >= items.Count) return;
 
         var chosen = items[index];
+        if (_currentSnapshot.TopKind == SuggestionKind.Emoji)
+        {
+            string emoji = chosen.Word;
+            bool keepOpenForAltRepeat = releaseAltFirst && _physicalLeftAltDown;
+            _autoSpacePending = false;
+            _session.ApplyReplacementToBuffer(0, emoji);
+            _session.ClearAutoFix();
+
+            if (keepOpenForAltRepeat)
+            {
+                _emojiInsertedWhileAltHeld = true;
+                Win32Interop.SendTextReplacement(0, emoji, releaseAltFirst: true, restoreAltAfter: true);
+                SuggestionAccepted?.Invoke(emoji, index, false);
+                _caretTracker.RequestProbe(includeContextSync: false);
+                return;
+            }
+
+            _emojiMode = false;
+            _emojiInsertedWhileAltHeld = false;
+            _selectedIndex = 0;
+            ClearVolatileFlags();
+
+            Win32Interop.SendTextReplacement(0, emoji, releaseAltFirst);
+            SuggestionAccepted?.Invoke(emoji, index, false);
+            DismissRequested?.Invoke();
+            _caretTracker.RequestProbe(includeContextSync: false);
+            return;
+        }
+
         var parsed = _session.ParseCurrent();
         string word = chosen.Word;
         bool needLeadingSpace = parsed.Prefix.Length == 0 && TextSession.NeedsLeadingSpaceBeforeNextWord(parsed.TextBefore);
@@ -293,6 +384,22 @@ public sealed class TypingCoordinator : IDisposable
 
         if (isKeyUp)
         {
+            if (vk is Win32Interop.VK_LMENU or Win32Interop.VK_MENU)
+            {
+                _physicalLeftAltDown = false;
+                if (_emojiMode && _emojiInsertedWhileAltHeld)
+                {
+                    _emojiMode = false;
+                    _emojiInsertedWhileAltHeld = false;
+                    _overlayVisible = false;
+                    _dispatcher.BeginInvoke(() =>
+                    {
+                        ClearVolatileFlags();
+                        DismissRequested?.Invoke();
+                    });
+                }
+            }
+
             lock (_swallowLock)
             {
                 if (_swallowedVks.Remove(vk))
@@ -304,6 +411,9 @@ public sealed class TypingCoordinator : IDisposable
         if (!isKeyDown)
             return Win32Interop.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
 
+        if (vk is Win32Interop.VK_LMENU or Win32Interop.VK_MENU)
+            _physicalLeftAltDown = true;
+
         // Modifier-only presses (e.g. Shift before '?' or '!') must NOT clear _autoSpacePending.
         if (IsModifierVk(vk))
             return Win32Interop.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
@@ -314,7 +424,8 @@ public sealed class TypingCoordinator : IDisposable
         bool shift = Win32Interop.IsKeyDown(Win32Interop.VK_SHIFT) ||
                      Win32Interop.IsKeyDown(Win32Interop.VK_LSHIFT) ||
                      Win32Interop.IsKeyDown(Win32Interop.VK_RSHIFT);
-        bool alt = (info.flags & Win32Interop.LLKHF_ALTDOWN) != 0 ||
+        bool alt = _physicalLeftAltDown ||
+                   (info.flags & Win32Interop.LLKHF_ALTDOWN) != 0 ||
                    Win32Interop.IsKeyDown(Win32Interop.VK_MENU) ||
                    Win32Interop.IsKeyDown(Win32Interop.VK_LMENU);
         bool win = Win32Interop.IsKeyDown(Win32Interop.VK_LWIN) ||
@@ -346,6 +457,14 @@ public sealed class TypingCoordinator : IDisposable
 
         if (_paused || _isPassword || _isExcludedApp || win)
             return Win32Interop.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
+
+        // Quick emojis toggle: Alt+M (strictly excluding Ctrl so Czech AltGr stays untouched).
+        if (vk == (uint)'M' && alt && !ctrl && !shift)
+        {
+            SwallowKey(vk);
+            _dispatcher.BeginInvoke(ToggleEmojiMode);
+            return (IntPtr)1;
+        }
 
         // Intercept Tab when an actionable suggestion is visible.
         if (vk == Win32Interop.VK_TAB && !ctrl && !alt && !shift && _overlayVisible && _hasActionableTop)
@@ -390,6 +509,7 @@ public sealed class TypingCoordinator : IDisposable
         if (vk == Win32Interop.VK_ESCAPE && !ctrl && !alt && !shift && _overlayVisible)
         {
             SwallowKey(vk);
+            _emojiMode = false;
             _overlayVisible = false;
             _autoSpacePending = false;
             _dispatcher.BeginInvoke(() => DismissRequested?.Invoke());
@@ -554,6 +674,9 @@ public sealed class TypingCoordinator : IDisposable
 
         if (alt) return;
 
+        if (_emojiMode)
+            _emojiMode = false;
+
         switch (vk)
         {
             case Win32Interop.VK_BACK:
@@ -681,7 +804,7 @@ public sealed class TypingCoordinator : IDisposable
 
     private void SchedulePrediction()
     {
-        if (_paused || _isPassword || _isExcludedApp) return;
+        if (_paused || _isPassword || _isExcludedApp || _emojiMode) return;
         var parsed = _session.ParseCurrent();
         int limit = _predictionLimit;
         long gen = Interlocked.Increment(ref _predictGeneration);
@@ -698,7 +821,7 @@ public sealed class TypingCoordinator : IDisposable
 
             _dispatcher.BeginInvoke(() =>
             {
-                if (Volatile.Read(ref _predictGeneration) != gen || _paused || _isPassword || _isExcludedApp) return;
+                if (Volatile.Read(ref _predictGeneration) != gen || _paused || _isPassword || _isExcludedApp || _emojiMode) return;
                 _currentSnapshot = snap;
                 if (_selectedIndex >= snap.Items.Count) _selectedIndex = 0;
                 _spaceAutoFixPending = canAutoFix;
@@ -713,15 +836,18 @@ public sealed class TypingCoordinator : IDisposable
         var snap = _currentSnapshot;
         _currentSuggestionCount = snap.Items.Count;
         _hasActionableTop = snap.Items.Count > 0 && !snap.IsTechnical &&
-            (!string.IsNullOrEmpty(snap.Prefix)
-                ? !string.Equals(snap.Items[0].Word, snap.Prefix, StringComparison.Ordinal)
-                : snap.HasPreviousWord);
+            (snap.TopKind == SuggestionKind.Emoji ||
+             (!string.IsNullOrEmpty(snap.Prefix)
+                 ? !string.Equals(snap.Items[0].Word, snap.Prefix, StringComparison.Ordinal)
+                 : snap.HasPreviousWord));
         _undoAutoFixPending = _session.CanUndoAutoFix(TimeSpan.FromSeconds(4.5));
         if (!_autoFixOnSpace) _spaceAutoFixPending = false;
     }
 
     private void ClearVolatileFlags()
     {
+        _emojiMode = false;
+        _emojiInsertedWhileAltHeld = false;
         _currentSuggestionCount = 0;
         _hasActionableTop = false;
         _spaceAutoFixPending = false;

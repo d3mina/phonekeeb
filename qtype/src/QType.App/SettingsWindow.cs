@@ -67,6 +67,15 @@ internal sealed class SettingsWindow : Window
     private readonly Border _resetDockBtn;
     private readonly TextBlock _resetDockText;
 
+    // Quick emojis controls
+    private readonly Border _emojiInputWrap;
+    private readonly WpfTextBox _emojiInputBox;
+    private readonly Border _saveEmojisBtn;
+    private readonly TextBlock _saveEmojisText;
+    private readonly Border _resetEmojisBtn;
+    private readonly TextBlock _resetEmojisText;
+    private readonly WrapPanel _emojiPreviewPanel;
+
     // Excluded apps controls
     private readonly Border _lastAppBar;
     private readonly TextBlock _lastAppLabel;
@@ -98,6 +107,7 @@ internal sealed class SettingsWindow : Window
     public event Action? DockResetRequested;
     public event Action<bool>? WhisperCompletionsRequested;
     public event Action? ExcludedAppsChanged;
+    public event Action? QuickEmojisChanged;
     public event Action? OpenDataFolderRequested;
     public event Action? ReloadPersonalRequested;
     public event Action? QuitAppRequested;
@@ -441,6 +451,61 @@ internal sealed class SettingsWindow : Window
         excludeSection.Child = excludeStack;
         body.Children.Add(excludeSection);
 
+        // Quick emojis section (Alt+M)
+        var emojiSection = MakeSectionCard(new Thickness(18, 6, 18, 12), new Thickness(16, 13, 16, 14));
+        var emojiStack = new StackPanel();
+        emojiStack.Children.Add(MakeSectionHeader(
+            "Quick Emojis (Alt+M)",
+            "Press Alt+M anywhere to show these emojis. Keep holding Alt and tap 1..8 repeatedly for multiples, or use Tab / click."));
+
+        var emojiRow = new Grid();
+        emojiRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        emojiRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        emojiRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        _emojiInputWrap = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(8, 4, 8, 4),
+            Margin = new Thickness(0, 0, 8, 0),
+        };
+        _emojiInputBox = new WpfTextBox
+        {
+            BorderThickness = new Thickness(0),
+            Background = MediaBrushes.Transparent,
+            FontSize = 15,
+            FontFamily = new MediaFontFamily("Segoe UI Emoji, Segoe UI Variable Text, Segoe UI"),
+            VerticalContentAlignment = VerticalAlignment.Center,
+        };
+        _emojiInputBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == WpfKey.Enter)
+            {
+                e.Handled = true;
+                SaveQuickEmojisFromInput();
+            }
+        };
+        _emojiInputWrap.Child = _emojiInputBox;
+
+        _saveEmojisBtn = MakeActionPill("Save", out _saveEmojisText, SaveQuickEmojisFromInput);
+        _saveEmojisBtn.Margin = new Thickness(0, 0, 6, 0);
+        _resetEmojisBtn = MakeActionPill("Reset defaults", out _resetEmojisText, ResetDefaultQuickEmojis);
+
+        Grid.SetColumn(_emojiInputWrap, 0);
+        Grid.SetColumn(_saveEmojisBtn, 1);
+        Grid.SetColumn(_resetEmojisBtn, 2);
+        emojiRow.Children.Add(_emojiInputWrap);
+        emojiRow.Children.Add(_saveEmojisBtn);
+        emojiRow.Children.Add(_resetEmojisBtn);
+        emojiStack.Children.Add(emojiRow);
+
+        _emojiPreviewPanel = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        emojiStack.Children.Add(_emojiPreviewPanel);
+
+        emojiSection.Child = emojiStack;
+        body.Children.Add(emojiSection);
+
         scroll.Content = body;
         Grid.SetRow(scroll, 1);
         _rootGrid.Children.Add(scroll);
@@ -453,7 +518,7 @@ internal sealed class SettingsWindow : Window
 
         _shortcutsHint = new TextBlock
         {
-            Text = "Tab accept · Alt+2..8 pick · Esc close · Ctrl+Shift+M mode · Ctrl+Shift+Space pause",
+            Text = "Tab accept · Alt+2..8 pick · Alt+M emojis · Esc close · Ctrl+Shift+M mode · Ctrl+Shift+Space pause",
             FontSize = 11,
             VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
@@ -553,6 +618,11 @@ internal sealed class SettingsWindow : Window
         _addAppBox.Foreground = palette.TextStrongBrush;
         _addAppBox.CaretBrush = palette.AccentBrush;
 
+        _emojiInputWrap.Background = _inputBg;
+        _emojiInputWrap.BorderBrush = palette.BorderBrush;
+        _emojiInputBox.Foreground = palette.TextStrongBrush;
+        _emojiInputBox.CaretBrush = palette.AccentBrush;
+
         foreach (var tr in _toggleRows) tr.ApplyPalette(palette);
 
         StyleActionPill(_pauseBtn, _pauseBtnText);
@@ -561,6 +631,8 @@ internal sealed class SettingsWindow : Window
         StyleActionPill(_toggleLastAppBtn, _toggleLastAppBtnText);
         StyleActionPill(_addAppBtn, _addAppBtnText);
         StyleActionPill(_resetExcludesBtn, _resetExcludesText);
+        StyleActionPill(_saveEmojisBtn, _saveEmojisText);
+        StyleActionPill(_resetEmojisBtn, _resetEmojisText);
         StyleActionPill(_openDataBtn, _openDataText);
         StyleActionPill(_reloadBtn, _reloadText);
         StyleActionPill(_quitBtn, _quitText, danger: true);
@@ -580,6 +652,65 @@ internal sealed class SettingsWindow : Window
         _whisperCompToggle.SetValue(_settings.WhisperCompletions, notify: false);
         RefreshLastAppBar();
         RebuildExcludedChips();
+        _settings.EnsureInitialized();
+        if (!_emojiInputBox.IsKeyboardFocused)
+            _emojiInputBox.Text = string.Join(" ", _settings.QuickEmojis!);
+        RebuildEmojiPreview();
+    }
+
+    private void RebuildEmojiPreview()
+    {
+        _emojiPreviewPanel.Children.Clear();
+        _settings.EnsureInitialized();
+        var list = _settings.QuickEmojis!;
+        for (int i = 0; i < list.Count; i++)
+        {
+            var chip = new Border
+            {
+                CornerRadius = new CornerRadius(7),
+                Background = _inputBg,
+                BorderBrush = _palette.BorderBrush,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(6, 3, 7, 3),
+                Margin = new Thickness(0, 0, 6, 4),
+            };
+            var row = new StackPanel
+            {
+                Orientation = WpfOrientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            row.Children.Add(new TextBlock
+            {
+                Text = i == 0 ? "Tab" : $"Alt+{i + 1}",
+                FontSize = 9.5,
+                FontWeight = FontWeights.SemiBold,
+                FontFamily = new MediaFontFamily("Consolas, Cascadia Mono, Segoe UI"),
+                Foreground = _palette.TextMutedBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 5, 0),
+            });
+            row.Children.Add(TwemojiRenderer.CreateVisual(list[i], sizeDip: 18, _palette.TextStrongBrush));
+            chip.Child = row;
+            _emojiPreviewPanel.Children.Add(chip);
+        }
+    }
+
+    private void SaveQuickEmojisFromInput()
+    {
+        _settings.QuickEmojis = AppSettings.ParseQuickEmojis(_emojiInputBox.Text);
+        _settings.Save();
+        _emojiInputBox.Text = string.Join(" ", _settings.QuickEmojis);
+        RebuildEmojiPreview();
+        QuickEmojisChanged?.Invoke();
+    }
+
+    private void ResetDefaultQuickEmojis()
+    {
+        _settings.QuickEmojis = [.. AppSettings.DefaultQuickEmojis];
+        _settings.Save();
+        _emojiInputBox.Text = string.Join(" ", _settings.QuickEmojis);
+        RebuildEmojiPreview();
+        QuickEmojisChanged?.Invoke();
     }
 
     private void RefreshStatusBanner()

@@ -28,6 +28,21 @@ public sealed class AppSettings
     // an empty list [] stays empty if the user explicitly removes all excluded apps.
     public List<string>? ExcludedProcesses { get; set; }
 
+    // Null before first initialization so older settings.json files inherit the default quick emojis.
+    public List<string>? QuickEmojis { get; set; }
+
+    public static IReadOnlyList<string> DefaultQuickEmojis { get; } =
+    [
+        "😁",
+        "🤣",
+        "🥹",
+        "❤️",
+        "😭",
+        "😋",
+        "🫠",
+        "😅",
+    ];
+
     public static IReadOnlyList<string> DefaultExcludedProcesses { get; } =
     [
         "WindowsTerminal",
@@ -108,6 +123,35 @@ public sealed class AppSettings
             }
             ExcludedProcesses = cleaned;
         }
+
+        if (QuickEmojis is null)
+        {
+            QuickEmojis = [.. DefaultQuickEmojis];
+        }
+        else
+        {
+            var cleaned = new List<string>(9);
+            foreach (string item in QuickEmojis)
+            {
+                string trimmed = item.Trim();
+                if (trimmed.Length > 0 && cleaned.Count < 9)
+                    cleaned.Add(trimmed);
+            }
+            QuickEmojis = cleaned.Count > 0 ? cleaned : [.. DefaultQuickEmojis];
+        }
+    }
+
+    public static List<string> ParseQuickEmojis(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return [.. DefaultQuickEmojis];
+        var list = new List<string>(9);
+        foreach (string token in raw.Split([' ', '\t', ',', ';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            string trimmed = token.Trim();
+            if (trimmed.Length > 0 && list.Count < 9)
+                list.Add(trimmed);
+        }
+        return list.Count > 0 ? list : [.. DefaultQuickEmojis];
     }
 
     public static AppSettings Load()

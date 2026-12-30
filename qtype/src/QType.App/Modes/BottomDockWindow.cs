@@ -315,7 +315,13 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
             return;
         }
 
-        if (!string.IsNullOrEmpty(snapshot.Prefix))
+        bool isEmoji = snapshot.TopKind == SuggestionKind.Emoji;
+        if (isEmoji)
+        {
+            _echoText.Text = "Quick emojis (Alt+M)";
+            _echoText.Foreground = _palette.TextStrongBrush;
+        }
+        else if (!string.IsNullOrEmpty(snapshot.Prefix))
         {
             _echoText.Text = snapshot.Prefix;
             _echoText.Foreground = _palette.TextStrongBrush;
@@ -334,7 +340,7 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
         UpdateKindPill(snapshot.TopKind);
         RebuildGrid(snapshot);
 
-        if (snapshot.HasSuggestions && (!string.IsNullOrEmpty(snapshot.Prefix) || snapshot.HasPreviousWord))
+        if (snapshot.HasSuggestions && (isEmoji || !string.IsNullOrEmpty(snapshot.Prefix) || snapshot.HasPreviousWord))
         {
             WakeDock();
             VisibilityChanged?.Invoke(true);
@@ -429,6 +435,13 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
                 _kindText.Text = "DIACRITICS";
                 _surfaceBorder.BorderBrush = _palette.DiacriticBorderBrush;
                 break;
+            case SuggestionKind.Emoji:
+                _kindPill.Visibility = Visibility.Visible;
+                _kindPill.Background = _palette.AccentTintBrush;
+                _kindText.Foreground = _palette.AccentBrush;
+                _kindText.Text = "EMOJI";
+                _surfaceBorder.BorderBrush = _palette.AccentBorderBrush;
+                break;
             default:
                 _kindPill.Visibility = Visibility.Collapsed;
                 _surfaceBorder.BorderBrush = _palette.BorderBrush;
@@ -440,6 +453,7 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
     {
         _chipGrid.Children.Clear();
         const int totalSlots = 8;
+        bool isEmoji = snapshot.TopKind == SuggestionKind.Emoji;
 
         for (int i = 0; i < totalSlots; i++)
         {
@@ -488,7 +502,9 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
                 BorderThickness = new Thickness(1),
                 ClipToBounds = true,
                 Cursor = WpfCursors.Hand,
-                ToolTip = item.Verbatim ? "Verbatim input" : $"{item.Word} · {item.Prob * 100:F1}%",
+                ToolTip = isEmoji
+                    ? $"Quick emoji {item.Word} · Alt+M"
+                    : (item.Verbatim ? "Verbatim input" : $"{item.Word} · {item.Prob * 100:F1}%"),
             };
 
             var chipGrid = new Grid();
@@ -517,18 +533,20 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
                 Opacity = isTop ? 0.98 : 0.78,
             };
 
-            var wordTxt = new TextBlock
-            {
-                Text = item.Word,
-                FontSize = 13,
-                FontWeight = isTop ? FontWeights.SemiBold : FontWeights.Normal,
-                FontStyle = item.Verbatim ? FontStyles.Italic : FontStyles.Normal,
-                Foreground = item.Verbatim ? _palette.TextMutedBrush : (isTop ? _palette.TextStrongBrush : _palette.TextBrush),
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            };
+            UIElement wordVisual = isEmoji
+                ? TwemojiRenderer.CreateVisual(item.Word, sizeDip: 20, _palette.TextStrongBrush)
+                : new TextBlock
+                {
+                    Text = item.Word,
+                    FontSize = 13,
+                    FontWeight = isTop ? FontWeights.SemiBold : FontWeights.Normal,
+                    FontStyle = item.Verbatim ? FontStyles.Italic : FontStyles.Normal,
+                    Foreground = item.Verbatim ? _palette.TextMutedBrush : (isTop ? _palette.TextStrongBrush : _palette.TextBrush),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                };
 
-            string pct = item.Verbatim ? "raw" : (item.Prob >= 0.01 ? $"{item.Prob * 100:F0}%" : "");
+            string pct = isEmoji ? "" : (item.Verbatim ? "raw" : (item.Prob >= 0.01 ? $"{item.Prob * 100:F0}%" : ""));
             var probTxt = new TextBlock
             {
                 Text = pct,
@@ -541,13 +559,13 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
             };
 
             Grid.SetColumn(kbdBadge, 0);
-            Grid.SetColumn(wordTxt, 1);
+            Grid.SetColumn(wordVisual, 1);
             Grid.SetColumn(probTxt, 2);
             contentRow.Children.Add(kbdBadge);
-            contentRow.Children.Add(wordTxt);
+            contentRow.Children.Add(wordVisual);
             contentRow.Children.Add(probTxt);
 
-            double meterWidth = item.Verbatim ? 0 : Math.Clamp(item.Prob * 140.0, 4.0, 140.0);
+            double meterWidth = (isEmoji || item.Verbatim) ? 0 : Math.Clamp(item.Prob * 140.0, 4.0, 140.0);
             var meter = new Border
             {
                 Height = 2,
