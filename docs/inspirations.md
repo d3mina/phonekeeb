@@ -2,7 +2,7 @@
 
 Sources from the initial what-exists research, merged from several
 chat messages and deduplicated. Reference material, not a task list.
-Deep 8pen research notes live in `CLAUDE.md`.
+Deep 8pen research notes live in `GEMINI.md`.
 
 ## The big three
 
