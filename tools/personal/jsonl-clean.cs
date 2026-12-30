@@ -13,6 +13,7 @@ Console.InputEncoding = Encoding.UTF8;
 Console.OutputEncoding = Encoding.UTF8;
 
 var targetArgs = new List<string>();
+string? outputDirArg = null;
 bool stripInlineCode = false;
 bool keepEmpty = false;
 bool recursive = false;
@@ -22,9 +23,18 @@ for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
     {
-        case "-h" or "--help":
+        case "-h" or "--help" or "help":
             PrintUsage();
             return 0;
+        case "-o" or "--out-dir":
+            if (i + 1 >= args.Length)
+            {
+                Console.Error.WriteLine($"Missing value for {args[i]}.");
+                PrintUsage();
+                return 1;
+            }
+            outputDirArg = args[++i];
+            break;
         case "-c" or "--strip-inline-code":
             stripInlineCode = true;
             break;
@@ -61,13 +71,22 @@ if (files.Count == 0)
     return 1;
 }
 
+string? resolvedOutDir = string.IsNullOrWhiteSpace(outputDirArg)
+    ? null
+    : Path.GetFullPath(outputDirArg.Trim().Trim('"'));
+if (resolvedOutDir is not null && !dryRun)
+{
+    Directory.CreateDirectory(resolvedOutDir);
+}
+
 var options = new CleanOptions(
     StripInlineCode: stripInlineCode,
     KeepEmpty: keepEmpty,
-    DryRun: dryRun);
+    DryRun: dryRun,
+    OutputDir: resolvedOutDir);
 
 Console.WriteLine(
-    $"Mode: {(dryRun ? "DRY RUN (no files modified)" : "IN-PLACE")} | " +
+    $"Mode: {(dryRun ? "DRY RUN (no files modified)" : (resolvedOutDir is not null ? $"OUT-DIR ({resolvedOutDir})" : "IN-PLACE"))} | " +
     $"Files: {files.Count:N0} | " +
     $"Inline `code`: {(stripInlineCode ? "strip" : "keep")} | " +
     $"Empty rows: {(keepEmpty ? "keep" : "drop")}");
@@ -122,6 +141,7 @@ static void PrintUsage()
     Console.WriteLine("  jsonl-clean <file.jsonl | folder> [...] [options]");
     Console.WriteLine();
     Console.WriteLine("Options:");
+    Console.WriteLine("  -o, --out-dir <dir>       Write cleaned .jsonl files to <dir> instead of modifying in place");
     Console.WriteLine("  -c, --strip-inline-code   Also remove inline `code` spans (kept by default)");
     Console.WriteLine("  --keep-empty              Keep rows whose text becomes empty (dropped by default)");
     Console.WriteLine("  -r, --recursive           Include *.jsonl files in subdirectories");
@@ -193,11 +213,15 @@ static FileStats ProcessFile(
     FileStream? outStream = null;
     Utf8JsonWriter? writer = null;
 
+    string destPath = options.OutputDir is not null
+        ? Path.Combine(options.OutputDir, fileName)
+        : filePath;
+
     try
     {
         if (!options.DryRun)
         {
-            string dir = Path.GetDirectoryName(filePath) ?? Directory.GetCurrentDirectory();
+            string dir = Path.GetDirectoryName(destPath) ?? Directory.GetCurrentDirectory();
             tempPath = Path.Combine(dir, $".{fileName}.{Guid.NewGuid():N}.tmp");
             outStream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536);
             writer = new Utf8JsonWriter(buffer, writerOptions);
@@ -294,7 +318,7 @@ static FileStats ProcessFile(
 
         if (tempPath is not null)
         {
-            File.Move(tempPath, filePath, overwrite: true);
+            File.Move(tempPath, destPath, overwrite: true);
             tempPath = null;
         }
     }
@@ -723,7 +747,7 @@ static string TruncateSingleLine(string text, int maxLen)
     return single.Length <= maxLen ? single : single[..(maxLen - 1)] + "…";
 }
 
-sealed record CleanOptions(bool StripInlineCode, bool KeepEmpty, bool DryRun);
+sealed record CleanOptions(bool StripInlineCode, bool KeepEmpty, bool DryRun, string? OutputDir = null);
 
 sealed class FileStats
 {

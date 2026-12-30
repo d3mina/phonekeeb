@@ -1,0 +1,9 @@
+Change: Unified self-contained personalization pipeline folder (tools/personal/) with input/, output/, and persistent KEEP/DROP/REPLACE word-review memory across runs
+Preconditions: .NET 11 SDK installed; tools/personal/ copied to an external temporary folder outside the repository
+User Flow:
+1. Drop synthetic Signal (main.jsonl + metadata.json), Discord (DiscordChatExporter .json), Claude (conversations.json), and ChatGPT (conversations-000.json) exports containing recurring custom words and typos into copied personal/input/.
+2. Run `dotnet personal.cs -y` and verify it extracts only self-authored messages, scrubs PII without mutating input/, and pauses with recurring unknown words written to work/review-words.tsv and work/review-words.data.js.
+3. Open review-cards.html / review-table.html (or edit work/review-words.tsv), assign KEEP, DROP, and REPLACE:<word> decisions, save review-words.tsv, and re-run `dotnet personal.cs -y`.
+4. Add a second batch of chat exports containing both the already-reviewed words and one brand-new recurring custom word into input/, then run `dotnet personal.cs -y` again.
+Expected Result: Step 3 persists all reviewed words in work/decisions.tsv and produces strictly personal-model.json, lm-en.personal.bin, and lm-cs.personal.bin in output/. Step 4 loads work/decisions.tsv, does not re-ask any previously decided word, queues only the 1 new word in work/review-words.tsv, and shows the remembered decision count in review-cards.html and review-table.html.
+Edge Cases: Saving review-words.tsv to the root of personal/ (next to review-cards.html) instead of work/review-words.tsv; 0 new unknown words on subsequent runs completing end-to-end without pausing; `dotnet personal.cs import-decisions <old.tsv>` seeding work/decisions.tsv from a prior review-words.tsv.

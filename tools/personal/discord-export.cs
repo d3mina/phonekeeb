@@ -12,18 +12,23 @@ using System.Text.Json;
 Console.InputEncoding = Encoding.UTF8;
 Console.OutputEncoding = Encoding.UTF8;
 
-string? inputArg = null;
+var inputArgs = new List<string>();
 string? outputArg = null;
 string? authorArg = null;
+string? saveAuthorArg = null;
 string sourceLabel = "discord";
 bool sortByTimestamp = true;
+bool autoSelf = false;
+bool noSamples = false;
+bool quietNames = false;
+bool allFilesInDirs = false;
 
 for (int i = 0; i < args.Length; i++)
 {
     string arg = args[i];
     switch (arg)
     {
-        case "-h" or "--help":
+        case "-h" or "--help" or "help":
             PrintUsage();
             return 0;
 
@@ -41,6 +46,15 @@ for (int i = 0; i < args.Length; i++)
                 return 1;
             }
             authorArg = rawAuthor;
+            break;
+
+        case "--save-author":
+            if (i + 1 >= args.Length)
+            {
+                Console.Error.WriteLine($"Missing value for {arg}.");
+                return 1;
+            }
+            saveAuthorArg = args[++i];
             break;
 
         case "-o" or "--out":
@@ -73,6 +87,22 @@ for (int i = 0; i < args.Length; i++)
             sortByTimestamp = false;
             break;
 
+        case "--auto-self":
+            autoSelf = true;
+            break;
+
+        case "--no-samples":
+            noSamples = true;
+            break;
+
+        case "--quiet-names":
+            quietNames = true;
+            break;
+
+        case "--all-files":
+            allFilesInDirs = true;
+            break;
+
         default:
             if (arg.StartsWith('-'))
             {
@@ -81,272 +111,413 @@ for (int i = 0; i < args.Length; i++)
                 return 1;
             }
 
-            if (inputArg is null)
-            {
-                inputArg = arg;
-            }
-            else
-            {
-                Console.Error.WriteLine($"Unexpected extra argument: {arg}");
-                PrintUsage();
-                return 1;
-            }
+            inputArgs.Add(arg);
             break;
     }
 }
 
-if (string.IsNullOrWhiteSpace(inputArg))
+if (inputArgs.Count == 0)
 {
     string[] localJsonFiles = Directory.GetFiles(Directory.GetCurrentDirectory(), "*.json");
     if (localJsonFiles.Length == 1)
     {
-        inputArg = localJsonFiles[0];
+        inputArgs.Add(localJsonFiles[0]);
+    }
+    else if (allFilesInDirs && localJsonFiles.Length > 1)
+    {
+        inputArgs.AddRange(localJsonFiles);
     }
     else
     {
         Console.Write("Path to DiscordChatExporter .json file or folder: ");
-        inputArg = Console.ReadLine();
+        string? line = Console.ReadLine();
+        if (!string.IsNullOrWhiteSpace(line))
+        {
+            inputArgs.Add(line);
+        }
     }
 }
 
-string? inputPath = ResolveInputPath(inputArg);
-if (inputPath is null)
+List<string> inputPaths = ResolveInputPaths(inputArgs, allFilesInDirs || inputArgs.Count > 1);
+if (inputPaths.Count == 0)
 {
-    Console.Error.WriteLine("Could not find a DiscordChatExporter .json file at the specified path.");
+    Console.Error.WriteLine("Could not find a DiscordChatExporter .json file at the specified path(s).");
     PrintUsage();
     return 1;
 }
 
-Console.WriteLine($"Reading {inputPath} ...");
+// Pass 1: Scan authors and channel metadata across all selected Discord exports so
+// multi-channel exports prompt for your author ID at most once.
+var aggregatedAuthors = new Dictionary<string, AuthorSummary>(StringComparer.Ordinal);
+var validExportPaths = new List<(string Path, ExportMetadata Meta)>();
+long totalMessagesAcrossFiles = 0;
 
-JsonDocument doc;
-try
+foreach (string path in inputPaths)
 {
-    var docOptions = new JsonDocumentOptions { MaxDepth = 256 };
-    using FileStream fs = File.OpenRead(inputPath);
-    doc = JsonDocument.Parse(fs, docOptions);
-}
-catch (JsonException ex)
-{
-    Console.Error.WriteLine($"Failed to parse JSON: {ex.Message}");
-    return 1;
-}
-catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-{
-    Console.Error.WriteLine($"I/O error reading input file: {ex.Message}");
-    return 1;
-}
-
-using (doc)
-{
-    JsonElement root = doc.RootElement;
-    if (root.ValueKind != JsonValueKind.Object ||
-        !root.TryGetProperty("messages", out JsonElement messagesEl) ||
-        messagesEl.ValueKind != JsonValueKind.Array)
+    if (!quietNames)
     {
-        Console.Error.WriteLine("Input JSON does not look like a DiscordChatExporter export (missing top-level \"messages\" array).");
+        Console.WriteLine($"Scanning {path} ...");
+    }
+
+    JsonDocument doc;
+    try
+    {
+        using FileStream fs = File.OpenRead(path);
+        doc = JsonDocument.Parse(fs, new JsonDocumentOptions { MaxDepth = 256 });
+    }
+    catch (JsonException ex)
+    {
+        Console.Error.WriteLine($"Failed to parse JSON ({path}): {ex.Message}");
+        return 1;
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        Console.Error.WriteLine($"I/O error reading ({path}): {ex.Message}");
         return 1;
     }
 
-    ExportMetadata meta = ReadMetadata(root);
-    ScanSummary scan = ScanAuthors(messagesEl);
-    PrintMetadataHeader(meta, scan.TotalMessages);
-
-    if (scan.Authors.Count == 0)
+    using (doc)
     {
-        Console.WriteLine("No messages with authors were found in this export.");
-        return 0;
-    }
-
-    List<AuthorSummary> orderedAuthors = scan.Authors
-        .OrderByDescending(static a => a.TextMessages)
-        .ThenByDescending(static a => a.TotalMessages)
-        .ThenBy(static a => a.Name, StringComparer.OrdinalIgnoreCase)
-        .ToList();
-
-    AuthorSummary? selectedAuthor;
-    if (authorArg is not null)
-    {
-        selectedAuthor = ResolveAuthorFromArg(orderedAuthors, authorArg, out string? errorMessage);
-        if (selectedAuthor is null)
+        JsonElement root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("messages", out JsonElement messagesEl) ||
+            messagesEl.ValueKind != JsonValueKind.Array)
         {
-            Console.Error.WriteLine(errorMessage);
-            PrintAuthorTable(orderedAuthors, detectedSelf: null, meta);
-            return 1;
+            if (inputPaths.Count == 1)
+            {
+                Console.Error.WriteLine("Input JSON does not look like a DiscordChatExporter export (missing top-level \"messages\" array).");
+                return 1;
+            }
+            continue;
         }
+
+        ExportMetadata meta = ReadMetadata(root);
+        ScanSummary scan = ScanAuthors(messagesEl);
+        if (!quietNames && inputPaths.Count == 1)
+        {
+            PrintMetadataHeader(meta, scan.TotalMessages);
+        }
+
+        totalMessagesAcrossFiles += scan.TotalMessages;
+        validExportPaths.Add((path, meta));
+
+        AuthorSummary? fileSelf = TryDetectSelfAuthor(scan.Authors, meta, out _);
+        foreach (AuthorSummary fileAuthor in scan.Authors)
+        {
+            if (!aggregatedAuthors.TryGetValue(fileAuthor.Key, out AuthorSummary? agg))
+            {
+                agg = new AuthorSummary(
+                    key: fileAuthor.Key,
+                    id: fileAuthor.Id,
+                    name: fileAuthor.Name,
+                    discriminator: fileAuthor.Discriminator,
+                    nickname: fileAuthor.Nickname,
+                    isBot: fileAuthor.IsBot);
+                aggregatedAuthors[fileAuthor.Key] = agg;
+            }
+            else
+            {
+                if (!string.IsNullOrWhiteSpace(fileAuthor.Name)) agg.Name = fileAuthor.Name;
+                if (!string.IsNullOrWhiteSpace(fileAuthor.Nickname)) agg.Nickname = fileAuthor.Nickname;
+                if (!string.IsNullOrWhiteSpace(fileAuthor.Discriminator) && fileAuthor.Discriminator != "0000")
+                    agg.Discriminator = fileAuthor.Discriminator;
+                if (fileAuthor.IsBot) agg.IsBot = true;
+            }
+
+            agg.TotalMessages += fileAuthor.TotalMessages;
+            agg.TextMessages += fileAuthor.TextMessages;
+            agg.ChannelCount++;
+            if (!string.IsNullOrWhiteSpace(fileAuthor.SampleText))
+            {
+                agg.SampleText ??= fileAuthor.SampleText;
+            }
+            if (fileSelf is not null && fileSelf.Key == fileAuthor.Key)
+            {
+                agg.DmSelfVotes++;
+            }
+            if (string.Equals(meta.ChannelType, "DirectTextChat", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(meta.ChannelName) &&
+                MatchesChannelName(fileAuthor, meta.ChannelName))
+            {
+                agg.DmPartnerVotes++;
+            }
+        }
+    }
+}
+
+if (validExportPaths.Count == 0 || aggregatedAuthors.Count == 0)
+{
+    Console.WriteLine("No Discord messages with authors were found.");
+    return 0;
+}
+
+List<AuthorSummary> orderedAuthors = aggregatedAuthors.Values
+    .OrderByDescending(static a => a.DmSelfVotes)
+    .ThenByDescending(static a => a.TextMessages)
+    .ThenByDescending(static a => a.TotalMessages)
+    .ThenBy(static a => a.Name, StringComparer.OrdinalIgnoreCase)
+    .ToList();
+
+AuthorSummary? detectedGlobalSelf = TryPickGlobalSelf(orderedAuthors, validExportPaths.Count, out string? detectionNote);
+
+AuthorSummary? selectedAuthor;
+if (authorArg is not null)
+{
+    selectedAuthor = ResolveAuthorFromArg(orderedAuthors, authorArg, out string? errorMessage);
+    if (selectedAuthor is null)
+    {
+        Console.Error.WriteLine(errorMessage);
+        PrintAuthorTable(orderedAuthors, detectedGlobalSelf, noSamples);
+        return 1;
+    }
+}
+else if (autoSelf && detectedGlobalSelf is not null)
+{
+    selectedAuthor = detectedGlobalSelf;
+    Console.WriteLine($"Auto-detected Discord self-author across {validExportPaths.Count:N0} file(s) ({selectedAuthor.TextMessages:N0} text messages).");
+}
+else if (Console.IsInputRedirected)
+{
+    if (detectedGlobalSelf is not null)
+    {
+        selectedAuthor = detectedGlobalSelf;
     }
     else
     {
-        AuthorSummary? detectedSelf = TryDetectSelfAuthor(orderedAuthors, meta, out string? detectionNote);
-        PrintAuthorTable(orderedAuthors, detectedSelf, meta);
-        if (!string.IsNullOrEmpty(detectionNote))
-        {
-            Console.WriteLine();
-            Console.WriteLine(detectionNote);
-        }
-
-        selectedAuthor = PromptForAuthor(orderedAuthors, detectedSelf);
-        if (selectedAuthor is null)
-        {
-            Console.WriteLine("Cancelled.");
-            return 0;
-        }
-    }
-
-    if (selectedAuthor.TextMessages == 0)
-    {
-        Console.WriteLine($"Selected author {FormatAuthorLabel(selectedAuthor)} has 0 exportable text messages.");
-        return 0;
-    }
-
-    string outputPath = ResolveOutputPath(outputArg, meta);
-    if (string.Equals(inputPath, outputPath, StringComparison.OrdinalIgnoreCase))
-    {
-        Console.Error.WriteLine("Refusing to overwrite the input JSON file.");
+        Console.Error.WriteLine("Cannot prompt for Discord author when stdin is redirected. Pass --author <username|id>.");
         return 1;
     }
+}
+else
+{
+    PrintAuthorTable(orderedAuthors, detectedGlobalSelf, noSamples);
+    if (!string.IsNullOrEmpty(detectionNote) && !quietNames)
+    {
+        Console.WriteLine();
+        Console.WriteLine(detectionNote);
+    }
 
-    ExtractResult result = ExtractMessagesForAuthor(messagesEl, selectedAuthor.Key);
+    selectedAuthor = PromptForAuthor(orderedAuthors, detectedGlobalSelf);
+    if (selectedAuthor is null)
+    {
+        Console.WriteLine("Cancelled.");
+        return 0;
+    }
+}
 
+if (!string.IsNullOrWhiteSpace(saveAuthorArg))
+{
+    string? saveDir = Path.GetDirectoryName(Path.GetFullPath(saveAuthorArg));
+    if (!string.IsNullOrEmpty(saveDir))
+    {
+        Directory.CreateDirectory(saveDir);
+    }
+    File.WriteAllText(saveAuthorArg, selectedAuthor.Key, Encoding.UTF8);
+}
+
+if (selectedAuthor.TextMessages == 0)
+{
+    Console.WriteLine("Selected Discord author has 0 exportable text messages.");
+    return 0;
+}
+
+// Pass 2: Extract messages for selectedAuthor from each valid Discord export.
+bool singleCombinedOutputFile =
+    !string.IsNullOrWhiteSpace(outputArg) &&
+    outputArg.Trim().Trim('"').EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) &&
+    !Directory.Exists(outputArg.Trim().Trim('"'));
+
+bool multiFileDirectoryMode = !singleCombinedOutputFile &&
+    (validExportPaths.Count > 1 ||
+     (!string.IsNullOrWhiteSpace(outputArg) &&
+      (Directory.Exists(outputArg.Trim().Trim('"')) ||
+       outputArg.Trim().Trim('"').EndsWith(Path.DirectorySeparatorChar) ||
+       outputArg.Trim().Trim('"').EndsWith(Path.AltDirectorySeparatorChar))));
+
+var combinedResult = new ExtractResult();
+var globalSeenIds = new HashSet<string>(StringComparer.Ordinal);
+int filesWritten = 0;
+
+for (int idx = 0; idx < validExportPaths.Count; idx++)
+{
+    var (filePath, meta) = validExportPaths[idx];
+    using FileStream fs = File.OpenRead(filePath);
+    using JsonDocument doc = JsonDocument.Parse(fs, new JsonDocumentOptions { MaxDepth = 256 });
+    JsonElement messagesEl = doc.RootElement.GetProperty("messages");
+
+    ExtractResult fileResult = ExtractMessagesForAuthor(messagesEl, selectedAuthor.Key, globalSeenIds);
+    combinedResult.AddStatsFrom(fileResult);
+
+    if (multiFileDirectoryMode)
+    {
+        if (fileResult.Messages.Count == 0)
+        {
+            continue;
+        }
+        if (sortByTimestamp)
+        {
+            fileResult.Messages.Sort(static (a, b) =>
+            {
+                int cmp = a.TimestampUtcTicks.CompareTo(b.TimestampUtcTicks);
+                return cmp != 0 ? cmp : a.Order.CompareTo(b.Order);
+            });
+        }
+
+        string outDir = string.IsNullOrWhiteSpace(outputArg)
+            ? Directory.GetCurrentDirectory()
+            : Path.GetFullPath(outputArg.Trim().Trim('"'));
+        Directory.CreateDirectory(outDir);
+
+        string chSuffix = !string.IsNullOrWhiteSpace(meta.ChannelId)
+            ? SanitizeFileName(meta.ChannelId)
+            : (idx + 1).ToString(CultureInfo.InvariantCulture);
+        string fileName = quietNames || string.IsNullOrWhiteSpace(SanitizeFileName(meta.ChannelName))
+            ? $"discord_ch{chSuffix}.jsonl"
+            : $"discord_{SanitizeFileName(meta.ChannelName)}_{chSuffix}.jsonl";
+        string outPath = Path.Combine(outDir, fileName);
+        if (string.Equals(filePath, outPath, StringComparison.OrdinalIgnoreCase))
+        {
+            Console.Error.WriteLine("Refusing to overwrite input JSON file.");
+            return 1;
+        }
+        WriteJsonl(outPath, fileResult.Messages, sourceLabel);
+        filesWritten++;
+    }
+    else
+    {
+        combinedResult.Messages.AddRange(fileResult.Messages);
+    }
+}
+
+if (!multiFileDirectoryMode)
+{
     if (sortByTimestamp)
     {
-        result.Messages.Sort(static (a, b) =>
+        combinedResult.Messages.Sort(static (a, b) =>
         {
             int cmp = a.TimestampUtcTicks.CompareTo(b.TimestampUtcTicks);
             return cmp != 0 ? cmp : a.Order.CompareTo(b.Order);
         });
     }
 
+    string outputPath = ResolveOutputPath(outputArg, validExportPaths[0].Meta);
+    if (validExportPaths.Any(v => string.Equals(v.Path, outputPath, StringComparison.OrdinalIgnoreCase)))
+    {
+        Console.Error.WriteLine("Refusing to overwrite an input JSON file.");
+        return 1;
+    }
     string? outputDir = Path.GetDirectoryName(outputPath);
     if (!string.IsNullOrEmpty(outputDir))
     {
         Directory.CreateDirectory(outputDir);
     }
-
-    try
+    WriteJsonl(outputPath, combinedResult.Messages, sourceLabel);
+    filesWritten = 1;
+    if (!quietNames)
     {
-        WriteJsonl(outputPath, result.Messages, sourceLabel);
+        Console.WriteLine($"Output: {outputPath}");
     }
-    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-    {
-        Console.Error.WriteLine($"I/O error writing output file: {ex.Message}");
-        return 1;
-    }
-
-    Console.WriteLine();
-    Console.WriteLine(
-        $"Done. Author: {FormatAuthorLabel(selectedAuthor)} | " +
-        $"Total messages: {result.MessagesTotal:N0} | " +
-        $"Extracted: {result.Messages.Count:N0}");
-
-    var skippedParts = new List<string>();
-    if (result.SkippedOtherAuthors > 0)
-    {
-        skippedParts.Add($"other authors: {result.SkippedOtherAuthors:N0}");
-    }
-    if (result.SkippedSystem > 0)
-    {
-        skippedParts.Add($"system/calls/pins: {result.SkippedSystem:N0}");
-    }
-    if (result.SkippedEmptyMine > 0)
-    {
-        skippedParts.Add($"empty/media-only (yours): {result.SkippedEmptyMine:N0}");
-    }
-    if (result.SkippedMissingTimestamp > 0)
-    {
-        skippedParts.Add($"missing timestamp: {result.SkippedMissingTimestamp:N0}");
-    }
-    if (result.SkippedDuplicates > 0)
-    {
-        skippedParts.Add($"duplicate id: {result.SkippedDuplicates:N0}");
-    }
-
-    if (skippedParts.Count > 0)
-    {
-        Console.WriteLine($"Skipped: {string.Join(" | ", skippedParts)}");
-    }
-
-    if (result.Messages.Count > 0)
-    {
-        long minTs = result.Messages.Min(static m => m.TimestampSec);
-        long maxTs = result.Messages.Max(static m => m.TimestampSec);
-        string fromDate = DateTimeOffset.FromUnixTimeSeconds(minTs).ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        string toDate = DateTimeOffset.FromUnixTimeSeconds(maxTs).ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        Console.WriteLine($"Date range: {fromDate} .. {toDate}");
-    }
-
-    Console.WriteLine($"Output: {outputPath}");
-    return 0;
 }
+
+int totalExtracted = multiFileDirectoryMode ? combinedResult.ExtractedCount : combinedResult.Messages.Count;
+Console.WriteLine(
+    $"Discord export done. Files scanned: {validExportPaths.Count:N0} | " +
+    $"Total messages: {combinedResult.MessagesTotal:N0} | " +
+    $"Extracted (yours): {totalExtracted:N0} across {filesWritten:N0} output file(s).");
+
+return 0;
 
 static void PrintUsage()
 {
     Console.WriteLine("Usage:");
-    Console.WriteLine("  discord-export [<path-to-export.json-or-folder>] [-o <output-file-or-dir>] [options]");
+    Console.WriteLine("  dotnet discord-export.cs [<export.json-or-folder> ...] [-o <output-file-or-dir>] [options]");
     Console.WriteLine();
     Console.WriteLine("Options:");
     Console.WriteLine("  -a, --author <name|id>  Your Discord username, nickname, or user ID (skip prompt)");
-    Console.WriteLine("  -o, --out <path>        Output .jsonl file or directory (default: ./discord_<channel>.jsonl)");
+    Console.WriteLine("  -o, --out <path>        Output .jsonl file or directory");
+    Console.WriteLine("  --all-files             Export all *.json files in target directory without file picker");
+    Console.WriteLine("  --auto-self             Auto-select unambiguously detected DM self-author");
+    Console.WriteLine("  --save-author <path>    Save selected author key to <path>");
+    Console.WriteLine("  --no-samples            Omit raw message samples from interactive author table");
     Console.WriteLine("  --src <label>           Value for the \"src\" field (default: discord)");
     Console.WriteLine("  --unsorted              Preserve original export order instead of sorting by timestamp");
     Console.WriteLine("  -h, --help              Show this help");
 }
 
-static string? ResolveInputPath(string? rawInput)
+static List<string> ResolveInputPaths(List<string> rawInputs, bool takeAllInDirs)
 {
-    if (string.IsNullOrWhiteSpace(rawInput))
-    {
-        return null;
-    }
+    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var result = new List<string>();
 
-    string cleaned = rawInput.Trim().Trim('"');
-    if (File.Exists(cleaned))
+    foreach (string raw in rawInputs)
     {
-        return Path.GetFullPath(cleaned);
-    }
-
-    if (Directory.Exists(cleaned))
-    {
-        string[] jsonFiles = Directory.GetFiles(cleaned, "*.json")
-            .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-
-        if (jsonFiles.Length == 1)
+        if (string.IsNullOrWhiteSpace(raw))
         {
-            return Path.GetFullPath(jsonFiles[0]);
+            continue;
+        }
+        string cleaned = raw.Trim().Trim('"');
+        if (File.Exists(cleaned))
+        {
+            string full = Path.GetFullPath(cleaned);
+            if (seen.Add(full)) result.Add(full);
+            continue;
         }
 
-        if (jsonFiles.Length > 1)
+        if (Directory.Exists(cleaned))
         {
-            Console.WriteLine($"Found {jsonFiles.Length} .json files in {cleaned}:");
-            for (int i = 0; i < jsonFiles.Length; i++)
+            string[] jsonFiles = Directory.GetFiles(cleaned, "*.json", SearchOption.AllDirectories)
+                .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            if (jsonFiles.Length == 1 || takeAllInDirs)
             {
-                Console.WriteLine($"  {i + 1,2}. {Path.GetFileName(jsonFiles[i])}");
+                foreach (string f in jsonFiles)
+                {
+                    string full = Path.GetFullPath(f);
+                    if (seen.Add(full)) result.Add(full);
+                }
             }
-
-            while (true)
+            else if (jsonFiles.Length > 1)
             {
-                Console.Write("Select file # (or 'q' to quit): ");
-                string? choice = Console.ReadLine()?.Trim();
-                if (choice is null ||
-                    choice.Equals("q", StringComparison.OrdinalIgnoreCase) ||
-                    choice.Equals("quit", StringComparison.OrdinalIgnoreCase))
+                Console.WriteLine($"Found {jsonFiles.Length} .json files in {cleaned}:");
+                for (int i = 0; i < jsonFiles.Length; i++)
                 {
-                    return null;
+                    Console.WriteLine($"  {i + 1,2}. {Path.GetFileName(jsonFiles[i])}");
                 }
 
-                if (int.TryParse(choice, NumberStyles.Integer, CultureInfo.InvariantCulture, out int num) &&
-                    num >= 1 && num <= jsonFiles.Length)
+                while (true)
                 {
-                    return Path.GetFullPath(jsonFiles[num - 1]);
+                    Console.Write("Select file # (Enter or '*' = all, or 'q' to quit): ");
+                    string? choice = Console.ReadLine()?.Trim();
+                    if (choice is not null &&
+                        (choice.Equals("q", StringComparison.OrdinalIgnoreCase) ||
+                         choice.Equals("quit", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        break;
+                    }
+                    if (string.IsNullOrEmpty(choice) || choice == "*" || choice.Equals("all", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foreach (string f in jsonFiles)
+                        {
+                            string full = Path.GetFullPath(f);
+                            if (seen.Add(full)) result.Add(full);
+                        }
+                        break;
+                    }
+                    if (int.TryParse(choice, NumberStyles.Integer, CultureInfo.InvariantCulture, out int num) &&
+                        num >= 1 && num <= jsonFiles.Length)
+                    {
+                        string full = Path.GetFullPath(jsonFiles[num - 1]);
+                        if (seen.Add(full)) result.Add(full);
+                        break;
+                    }
+                    Console.WriteLine($"Press Enter for all, enter a number 1..{jsonFiles.Length}, or 'q'.");
                 }
-
-                Console.WriteLine($"Enter a number between 1 and {jsonFiles.Length}, or 'q'.");
             }
         }
     }
 
-    return null;
+    return result;
 }
 
 static string ResolveOutputPath(string? rawOutput, ExportMetadata meta)
@@ -489,6 +660,26 @@ static ScanSummary ScanAuthors(JsonElement messagesEl)
     return new ScanSummary(totalMessages, byKey.Values.ToList());
 }
 
+static AuthorSummary? TryPickGlobalSelf(List<AuthorSummary> orderedAuthors, int fileCount, out string? note)
+{
+    note = null;
+    List<AuthorSummary> candidates = orderedAuthors
+        .Where(static a => !a.IsBot && a.DmSelfVotes > 0 && a.TextMessages > 0)
+        .ToList();
+    if (candidates.Count == 0)
+    {
+        return null;
+    }
+
+    if (candidates.Count == 1 || candidates[0].DmSelfVotes > candidates[1].DmSelfVotes)
+    {
+        note = $"Auto-detected {FormatAuthorLabel(candidates[0])} as [likely you] across {candidates[0].DmSelfVotes} DM export(s).";
+        return candidates[0];
+    }
+
+    return null;
+}
+
 static AuthorSummary? TryDetectSelfAuthor(
     List<AuthorSummary> authors,
     ExportMetadata meta,
@@ -532,11 +723,6 @@ static AuthorSummary? TryDetectSelfAuthor(
             note = $"Note: only {FormatAuthorLabel(sole)} appears in messages (DM channel is named \"{meta.ChannelName}\").";
             return sole;
         }
-
-        if (MatchesChannelName(sole, meta.ChannelName))
-        {
-            note = $"Warning: the only author in this export matches the DM channel name \"{meta.ChannelName}\" (may be the other party).";
-        }
     }
 
     return null;
@@ -557,6 +743,14 @@ static AuthorSummary? ResolveAuthorFromArg(
 {
     errorMessage = null;
     string q = query.Trim();
+
+    // 0. Exact internal key match (id:... or name:...)
+    AuthorSummary? keyMatch = authors.FirstOrDefault(a => string.Equals(a.Key, q, StringComparison.OrdinalIgnoreCase));
+    if (keyMatch is not null)
+    {
+        return keyMatch;
+    }
+
     string qNoAt = q.TrimStart('@');
 
     // 1. Exact ID match
@@ -605,35 +799,50 @@ static AuthorSummary? ResolveAuthorFromArg(
 static void PrintAuthorTable(
     List<AuthorSummary> authors,
     AuthorSummary? detectedSelf,
-    ExportMetadata meta)
+    bool noSamples)
 {
     Console.WriteLine();
-    Console.WriteLine("Authors found in export:");
-    Console.WriteLine($" {"#",2} | {"Username",-22} | {"Nickname",-20} | {"Text Msgs",9} | Sample");
-    Console.WriteLine("----+------------------------+----------------------+-----------+----------------------------------------");
+    Console.WriteLine("Authors found in Discord export(s):");
+    if (noSamples)
+    {
+        Console.WriteLine($" {"#",2} | {"Username",-24} | {"Nickname",-20} | {"Channels",8} | {"Text Msgs",9} | Role");
+        Console.WriteLine("----+--------------------------+----------------------+----------+-----------+------------------");
+    }
+    else
+    {
+        Console.WriteLine($" {"#",2} | {"Username",-22} | {"Nickname",-20} | {"Text Msgs",9} | Sample");
+        Console.WriteLine("----+------------------------+----------------------+-----------+----------------------------------------");
+    }
 
     for (int i = 0; i < authors.Count; i++)
     {
         AuthorSummary a = authors[i];
-        string userCol = TruncateCell(a.FullName + (a.IsBot ? " [BOT]" : ""), 22);
-        string nickCol = TruncateCell(a.Nickname, 20);
-        string sample = string.IsNullOrWhiteSpace(a.SampleText)
-            ? "(no text messages)"
-            : TruncateSingleLine(a.SampleText, 44);
-
         string tag = "";
         if (detectedSelf is not null && ReferenceEquals(a, detectedSelf))
         {
-            tag = " [likely you]";
+            tag = "[likely you]";
         }
-        else if (string.Equals(meta.ChannelType, "DirectTextChat", StringComparison.OrdinalIgnoreCase) &&
-                 !string.IsNullOrWhiteSpace(meta.ChannelName) &&
-                 MatchesChannelName(a, meta.ChannelName))
+        else if (a.DmPartnerVotes > 0 && a.DmSelfVotes == 0)
         {
-            tag = " [DM partner]";
+            tag = "[DM partner]";
         }
 
-        Console.WriteLine($" {i + 1,2} | {userCol,-22} | {nickCol,-20} | {a.TextMessages,9:N0} | {sample}{tag}");
+        if (noSamples)
+        {
+            string userCol = TruncateCell(a.FullName + (a.IsBot ? " [BOT]" : ""), 24);
+            string nickCol = TruncateCell(a.Nickname, 20);
+            Console.WriteLine($" {i + 1,2} | {userCol,-24} | {nickCol,-20} | {a.ChannelCount,8:N0} | {a.TextMessages,9:N0} | {tag}");
+        }
+        else
+        {
+            string userCol = TruncateCell(a.FullName + (a.IsBot ? " [BOT]" : ""), 22);
+            string nickCol = TruncateCell(a.Nickname, 20);
+            string sample = string.IsNullOrWhiteSpace(a.SampleText)
+                ? "(no text messages)"
+                : TruncateSingleLine(a.SampleText, 44);
+            string suffix = string.IsNullOrEmpty(tag) ? "" : " " + tag;
+            Console.WriteLine($" {i + 1,2} | {userCol,-22} | {nickCol,-20} | {a.TextMessages,9:N0} | {sample}{suffix}");
+        }
     }
 }
 
@@ -682,7 +891,6 @@ static AuthorSummary? PromptForAuthor(List<AuthorSummary> authors, AuthorSummary
             return authors[num - 1];
         }
 
-        // Also allow typing a username, nickname, or ID directly.
         AuthorSummary? directMatch = ResolveAuthorFromArg(authors, input, out _);
         if (directMatch is not null)
         {
@@ -693,10 +901,12 @@ static AuthorSummary? PromptForAuthor(List<AuthorSummary> authors, AuthorSummary
     }
 }
 
-static ExtractResult ExtractMessagesForAuthor(JsonElement messagesEl, string targetAuthorKey)
+static ExtractResult ExtractMessagesForAuthor(
+    JsonElement messagesEl,
+    string targetAuthorKey,
+    HashSet<string> seenIds)
 {
     var result = new ExtractResult();
-    var seenIds = new HashSet<string>(StringComparer.Ordinal);
 
     foreach (JsonElement msg in messagesEl.EnumerateArray())
     {
@@ -756,6 +966,7 @@ static ExtractResult ExtractMessagesForAuthor(JsonElement messagesEl, string tar
             TimestampSec: timestamp.ToUnixTimeSeconds(),
             Order: result.Messages.Count,
             Text: content));
+        result.ExtractedCount++;
     }
 
     return result;
@@ -887,13 +1098,13 @@ static string SanitizeFileName(string? name)
 static string TruncateCell(string text, int maxLen)
 {
     string cleaned = text.Replace("\r", "").Replace("\n", " ").Trim();
-    return cleaned.Length <= maxLen ? cleaned : cleaned[..(maxLen - 1)] + "…";
+    return cleaned.Length <= maxLen ? cleaned : cleaned[..(maxLen - 1)] + "...";
 }
 
 static string TruncateSingleLine(string text, int maxLen)
 {
-    string single = text.Replace("\r", "").Replace("\n", " ↵ ").Trim();
-    return single.Length <= maxLen ? single : single[..(maxLen - 1)] + "…";
+    string single = text.Replace("\r", "").Replace("\n", " / ").Trim();
+    return single.Length <= maxLen ? single : single[..(maxLen - 1)] + "...";
 }
 
 static void WriteJsonl(string path, List<ExportMessage> messages, string sourceLabel)
@@ -949,6 +1160,9 @@ sealed class AuthorSummary(
     public bool IsBot { get; set; } = isBot;
     public int TotalMessages { get; set; }
     public int TextMessages { get; set; }
+    public int ChannelCount { get; set; }
+    public int DmSelfVotes { get; set; }
+    public int DmPartnerVotes { get; set; }
     public string? SampleText { get; set; }
 
     public string FullName =>
@@ -964,10 +1178,22 @@ sealed record ExportMessage(long TimestampUtcTicks, long TimestampSec, int Order
 sealed class ExtractResult
 {
     public int MessagesTotal { get; set; }
+    public int ExtractedCount { get; set; }
     public int SkippedOtherAuthors { get; set; }
     public int SkippedSystem { get; set; }
     public int SkippedEmptyMine { get; set; }
     public int SkippedMissingTimestamp { get; set; }
     public int SkippedDuplicates { get; set; }
     public List<ExportMessage> Messages { get; } = [];
+
+    public void AddStatsFrom(ExtractResult other)
+    {
+        MessagesTotal += other.MessagesTotal;
+        ExtractedCount += other.ExtractedCount;
+        SkippedOtherAuthors += other.SkippedOtherAuthors;
+        SkippedSystem += other.SkippedSystem;
+        SkippedEmptyMine += other.SkippedEmptyMine;
+        SkippedMissingTimestamp += other.SkippedMissingTimestamp;
+        SkippedDuplicates += other.SkippedDuplicates;
+    }
 }

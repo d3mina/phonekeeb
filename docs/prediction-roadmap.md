@@ -64,7 +64,7 @@ and the remaining gaps inside each layer are the map.
 | 1. Input model | Each input event becomes a distribution over intended letters | **Shipped (`gesture-channel.js` + `commit.obs`)**: continuous 8pen wheel geometry scorer plugged into `Predictor({ typoScorer })` outside `engine/`; generic 1-edit + swap fallback (`defaultTypoScorer`) when stroke observations are absent |
 | 2. Candidate generation | Prefix trie plus edits, plus word-boundary nodes | Prefix scan + 1 edit + SymSpell 60k ext typo index + 2-word missing-space split repair (continuous multi-word stream open) |
 | 3. Context LM | n-gram over committed words | Dual exact+folded heads, wide pruned bigrams (`15k/25k` heads, `30k/50k` targets, cap 48), unseen-mass gamma + `q_min` upper bounds |
-| 4. Personal layer | Counts from the user's own typing, with decay | **Shipped**: live settled learning, decay, editing, typo queue, `.NET 11` export/hygiene pipeline (`personal-sources-exports/`, `personal-typos/`), offline `PersonalModel` v2 + `StripedLM` builder (`personal-build/`), and local `IndexedDB` `.bin` import |
+| 4. Personal layer | Counts from the user's own typing, with decay | **Shipped**: live settled learning, decay, editing, typo queue, unified self-contained `.NET 11` pipeline (`tools/personal/`: `input/` -> persistent `work/decisions.tsv` -> `output/`), offline `PersonalModel` v2 + `StripedLM` builder, and local `IndexedDB` `.bin` import |
 | 5. Neural LM mix | Compact word-level neural LM interpolated with n-grams | **Shipped (`mini-lm.js`)**: per-language 6-layer `StripedLM` (`3.48 MiB` EN, `4.98 MiB` CS INT8) mixed as `0.55 * P_neural + 0.45 * P_ngram` with calibrated `<unk>` tail backoff |
 
 ## What we explored, and what each returned
@@ -129,14 +129,15 @@ and was reverted.
 This is where SwiftKey's reputation comes from, and where the user's own
 typing history becomes a moat. Game case 12 is the argument in one line:
 a greeting is followed by a name, and no corpus holds either the
-greeting form or the nickname. Self-authored chat logs export and scrub
-via `tools/personal-sources-exports/`, typos and stripped Czech
-diacritics clean through `tools/personal-typos/` (`personal-typos.cs`,
-`review-table.html`, and `review-cards.html`), and
-`tools/personal-build/personal-build.cs` seeds a recency-weighted,
+greeting form or the nickname. The unified self-contained folder
+`tools/personal/` (`dotnet personal.cs`) ingests raw Signal, Discord,
+Claude, and ChatGPT exports from `input/`, scrubs PII, restores Czech
+diacritics, remembers `KEEP` / `DROP` / `REPLACE` choices in
+`work/decisions.tsv` so future rebuilds ask only about new words
+(`review-cards.html` and `review-table.html`), and writes a recency-weighted,
 EN/CS-balanced `personal-model.json` (`<= 35000` tokens, `< 50000` decay
-limit), fine-tunes L2-anchored `lm-{en,cs}.personal.bin` `StripedLM`
-binaries with zero extra runtime bytes, sweeps `PERSONAL_WEIGHT` on a
+limit) plus L2-anchored `lm-{en,cs}.personal.bin` `StripedLM`
+binaries into `output/` with zero extra runtime bytes, sweeping `PERSONAL_WEIGHT` on a
 chronological validation slice, and prints a numeric-only 4-row
 held-out ablation report. `dictionary.html` and `personal-lm-store.js`
 let the user import or reset private `.bin` weights locally in

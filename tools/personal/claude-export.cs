@@ -12,7 +12,7 @@ using System.Text.Json;
 Console.InputEncoding = Encoding.UTF8;
 Console.OutputEncoding = Encoding.UTF8;
 
-string? inputArg = null;
+var inputArgs = new List<string>();
 string? outputArg = null;
 string sourceLabel = "claude";
 bool sortByTimestamp = true;
@@ -22,7 +22,7 @@ for (int i = 0; i < args.Length; i++)
     string arg = args[i];
     switch (arg)
     {
-        case "-h" or "--help":
+        case "-h" or "--help" or "help":
             PrintUsage();
             return 0;
 
@@ -64,65 +64,63 @@ for (int i = 0; i < args.Length; i++)
                 return 1;
             }
 
-            if (inputArg is null)
-            {
-                inputArg = arg;
-            }
-            else
-            {
-                Console.Error.WriteLine($"Unexpected extra argument: {arg}");
-                PrintUsage();
-                return 1;
-            }
+            inputArgs.Add(arg);
             break;
     }
 }
 
-if (string.IsNullOrWhiteSpace(inputArg))
+if (inputArgs.Count == 0)
 {
     string defaultCandidate = Path.Combine(Directory.GetCurrentDirectory(), "conversations.json");
     if (File.Exists(defaultCandidate))
     {
-        inputArg = defaultCandidate;
+        inputArgs.Add(defaultCandidate);
     }
     else
     {
         Console.Write("Path to Claude export folder or conversations.json: ");
-        inputArg = Console.ReadLine();
+        string? line = Console.ReadLine();
+        if (!string.IsNullOrWhiteSpace(line))
+        {
+            inputArgs.Add(line);
+        }
     }
 }
 
-string? inputPath = ResolveInputPath(inputArg);
-if (inputPath is null)
+List<string> inputPaths = ResolveInputPaths(inputArgs);
+if (inputPaths.Count == 0)
 {
-    Console.Error.WriteLine("Could not find conversations.json at the specified path.");
+    Console.Error.WriteLine("Could not find conversations.json at the specified path(s).");
     PrintUsage();
     return 1;
 }
 
 string outputPath = ResolveOutputPath(outputArg);
-if (string.Equals(inputPath, outputPath, StringComparison.OrdinalIgnoreCase))
+if (inputPaths.Any(p => string.Equals(p, outputPath, StringComparison.OrdinalIgnoreCase)))
 {
-    Console.Error.WriteLine("Refusing to overwrite the input conversations.json file.");
+    Console.Error.WriteLine("Refusing to overwrite an input conversations.json file.");
     return 1;
 }
 
-Console.WriteLine($"Reading {inputPath} ...");
-
-ExtractResult result;
-try
+var result = new ExtractResult();
+var seenUuids = new HashSet<string>(StringComparer.Ordinal);
+foreach (string inputPath in inputPaths)
 {
-    result = ExtractMessages(inputPath);
-}
-catch (JsonException ex)
-{
-    Console.Error.WriteLine($"Failed to parse JSON: {ex.Message}");
-    return 1;
-}
-catch (IOException ex)
-{
-    Console.Error.WriteLine($"I/O error reading input file: {ex.Message}");
-    return 1;
+    Console.WriteLine($"Reading {inputPath} ...");
+    try
+    {
+        ExtractMessagesInto(inputPath, result, seenUuids);
+    }
+    catch (JsonException ex)
+    {
+        Console.Error.WriteLine($"Failed to parse JSON in {inputPath}: {ex.Message}");
+        return 1;
+    }
+    catch (IOException ex)
+    {
+        Console.Error.WriteLine($"I/O error reading {inputPath}: {ex.Message}");
+        return 1;
+    }
 }
 
 if (sortByTimestamp)
@@ -202,6 +200,21 @@ static void PrintUsage()
     Console.WriteLine("  -h, --help         Show this help");
 }
 
+static List<string> ResolveInputPaths(List<string> rawInputs)
+{
+    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var files = new List<string>();
+    foreach (string raw in rawInputs)
+    {
+        string? resolved = ResolveInputPath(raw);
+        if (resolved is not null && seen.Add(resolved))
+        {
+            files.Add(resolved);
+        }
+    }
+    return files;
+}
+
 static string? ResolveInputPath(string? rawInput)
 {
     if (string.IsNullOrWhiteSpace(rawInput))
@@ -250,10 +263,8 @@ static string ResolveOutputPath(string? rawOutput)
     return Path.GetFullPath(cleaned);
 }
 
-static ExtractResult ExtractMessages(string inputPath)
+static void ExtractMessagesInto(string inputPath, ExtractResult result, HashSet<string> seenUuids)
 {
-    var result = new ExtractResult();
-    var seenUuids = new HashSet<string>(StringComparer.Ordinal);
     var docOptions = new JsonDocumentOptions { MaxDepth = 256 };
 
     using FileStream fs = File.OpenRead(inputPath);
@@ -275,8 +286,6 @@ static ExtractResult ExtractMessages(string inputPath)
     {
         throw new JsonException($"Expected top-level JSON array or object, got {root.ValueKind}.");
     }
-
-    return result;
 }
 
 static void ProcessConversation(JsonElement conv, ExtractResult result, HashSet<string> seenUuids)

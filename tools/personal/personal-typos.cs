@@ -1,3 +1,7 @@
+#:property TargetFramework=net11.0
+#:property Nullable=enable
+#:property ImplicitUsings=enable
+
 // Personal corpus typo filter and Czech diacritic restorer (Phase 1.5).
 // Self-contained single-file .NET 11 app with zero NuGet packages and zero external binaries.
 //
@@ -6,10 +10,11 @@
 //   # edit personal-work/review-words.tsv
 //   dotnet personal-typos.cs apply
 //
-// Explicit paths workflow:
-//   dotnet tools/personal-typos/personal-typos.cs analyze --out-dir ./personal-work <files.jsonl...>
-//   dotnet tools/personal-typos/personal-typos.cs apply --review ./personal-work/review-words.tsv \
-//       --out ./personal-work/cleaned-messages.jsonl <files.jsonl...>
+// Incremental persistent-decisions workflow (used by personal.cs so previously
+// reviewed words are never asked again):
+//   dotnet tools/personal/personal-typos.cs analyze --decisions ./work/decisions.tsv --out-dir ./work <files.jsonl...>
+//   dotnet tools/personal/personal-typos.cs apply --decisions ./work/decisions.tsv --review ./work/review-words.tsv \
+//       --out ./work/cleaned-messages.jsonl <files.jsonl...>
 
 using System.Buffers;
 using System.Globalization;
@@ -35,7 +40,16 @@ internal enum ReviewDecisionKind
     Map,
 }
 
-internal sealed record ReviewDecision(ReviewDecisionKind Kind, string[] MapTargets);
+internal sealed record ReviewDecision(ReviewDecisionKind Kind, string[] MapTargets, string? PreferredCase = null);
+
+internal sealed record ReviewRecord(
+    ReviewDecision Decision,
+    string DisplayWord,
+    int Count,
+    int Days,
+    string Sources,
+    string Hint,
+    string Sample);
 
 internal sealed class RawMessage
 {
@@ -94,6 +108,7 @@ internal sealed class CliOptions
     public bool ExplicitOutDir;
     public string? OutFile;
     public string? ReviewFile;
+    public string? DecisionsFile;
     public string? ApprovedOutFile;
     public int MinCount = 5;
     public int MinDays = 3;
@@ -190,11 +205,11 @@ internal static class PersonalTyposApp
         writer.WriteLine();
         writer.WriteLine("Full options:");
         writer.WriteLine("  dotnet personal-typos.cs analyze [--data <dir> | --repo <path>] [--out-dir <dir>]");
-        writer.WriteLine("      [--min-count 5] [--min-days 3] [--joke-count 15]");
+        writer.WriteLine("      [--decisions <decisions.tsv>] [--min-count 5] [--min-days 3] [--joke-count 15]");
         writer.WriteLine("      [--correction-window 45] [--ai-weight 0.5] [files.jsonl...]");
         writer.WriteLine();
         writer.WriteLine("  dotnet personal-typos.cs apply [--data <dir> | --repo <path>]");
-        writer.WriteLine("      [--review <review-words.tsv>] [--out <cleaned-messages.jsonl>]");
+        writer.WriteLine("      [--decisions <decisions.tsv>] [--review <review-words.tsv>] [--out <cleaned-messages.jsonl>]");
         writer.WriteLine("      [--approved-out <approved-words.json>] [--correction-window 45]");
         writer.WriteLine("      [--ai-weight 0.5] [files.jsonl...]");
     }
@@ -241,6 +256,9 @@ internal static class PersonalTyposApp
                         break;
                     case "--review":
                         opts.ReviewFile = NextVal();
+                        break;
+                    case "--decisions":
+                        opts.DecisionsFile = NextVal();
                         break;
                     case "--approved-out":
                         opts.ApprovedOutFile = NextVal();
@@ -297,6 +315,17 @@ internal static class PersonalTyposApp
                 if (discovered.Count > 0 && !opts.ExplicitOutDir)
                     opts.OutDir = Path.Combine(cwd, "personal-work");
             }
+            if (discovered.Count == 0)
+            {
+                string workNorm = Path.Combine(scriptDir, "work", "normalized");
+                discovered = DiscoverInputJsonlFiles(workNorm, resolvedOutFull);
+                if (discovered.Count > 0)
+                {
+                    if (!opts.ExplicitOutDir)
+                        opts.OutDir = Path.Combine(scriptDir, "work");
+                    opts.DecisionsFile ??= Path.Combine(scriptDir, "work", "decisions.tsv");
+                }
+            }
 
             if (discovered.Count == 0)
             {
@@ -319,6 +348,8 @@ internal static class PersonalTyposApp
 
         if (opts.Command == "apply")
         {
+            bool hasExistingDecisions = !string.IsNullOrWhiteSpace(opts.DecisionsFile) && File.Exists(opts.DecisionsFile);
+
             if (opts.ReviewFile is null)
             {
                 string candidateInOutDir = Path.Combine(opts.OutDir, "review-words.tsv");
@@ -330,11 +361,11 @@ internal static class PersonalTyposApp
                     opts.ReviewFile = candidateNextToScriptWork;
                 else if (File.Exists(candidateNextToScript))
                     opts.ReviewFile = candidateNextToScript;
-                else
+                else if (!hasExistingDecisions)
                     opts.ReviewFile = candidateInOutDir;
             }
 
-            if (!File.Exists(opts.ReviewFile))
+            if (opts.ReviewFile is not null && !File.Exists(opts.ReviewFile) && !hasExistingDecisions)
                 throw new ArgumentException($"Review TSV file not found: '{opts.ReviewFile}'. Run 'analyze' first.");
 
             opts.OutFile ??= Path.Combine(opts.OutDir, "cleaned-messages.jsonl");
@@ -529,6 +560,10 @@ internal static class PersonalTyposApp
         HashSet<string> englishContextTailOov,
         CorpusLoadStats loadStats)
     {
+        Dictionary<string, ReviewRecord> remembered = (!string.IsNullOrWhiteSpace(opts.DecisionsFile) && File.Exists(opts.DecisionsFile))
+            ? ParseReviewRecords(opts.DecisionsFile)
+            : new Dictionary<string, ReviewRecord>(StringComparer.Ordinal);
+
         var userKnownCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         var oovByWord = new Dictionary<string, OovAccumulator>(StringComparer.Ordinal);
 
@@ -614,18 +649,48 @@ internal static class PersonalTyposApp
             }
         }
 
+        // Credit already-decided KEEP words and MAP/REPLACE targets into known
+        // user frequency counts so neighbor-dominance ratios on new typos account
+        // for personal vocabulary you already approved in earlier runs.
+        foreach (var (remWord, remRec) in remembered)
+        {
+            if (!oovByWord.TryGetValue(remWord, out var remAcc)) continue;
+            if (remRec.Decision.Kind == ReviewDecisionKind.Keep)
+            {
+                userKnownCounts[remWord] = userKnownCounts.GetValueOrDefault(remWord) + remAcc.Count;
+            }
+            else if (remRec.Decision.Kind == ReviewDecisionKind.Map)
+            {
+                foreach (string tgt in remRec.Decision.MapTargets)
+                {
+                    string lowTgt = tgt.ToLowerInvariant();
+                    userKnownCounts[lowTgt] = userKnownCounts.GetValueOrDefault(lowTgt) + remAcc.Count;
+                }
+            }
+        }
+
         var matcher = TypoMatcher.Build(lexicon, userKnownCounts);
 
         long autoDroppedLowFreqTypes = 0;
         long autoDroppedLowFreqTokens = 0;
         long autoDroppedDominatedTypes = 0;
         long autoDroppedDominatedTokens = 0;
+        long rememberedMatchedTypes = 0;
+        long rememberedMatchedTokens = 0;
 
         var keepRows = new List<(OovAccumulator Acc, double WeightedScore, string Hint)>();
         var dropRows = new List<(OovAccumulator Acc, string Hint)>();
 
         foreach (var acc in oovByWord.Values)
         {
+            // Never re-ask about words already present in persistent decisions.tsv.
+            if (remembered.ContainsKey(acc.Word))
+            {
+                rememberedMatchedTypes++;
+                rememberedMatchedTokens += acc.Count;
+                continue;
+            }
+
             int days = acc.UtcDays.Count;
             bool meetsRecurrence = acc.Count >= opts.MinCount && days >= opts.MinDays;
             if (!meetsRecurrence)
@@ -694,7 +759,7 @@ internal static class PersonalTyposApp
         string preloadJsPath = Path.Combine(
             Path.GetDirectoryName(Path.GetFullPath(reviewPath)) ?? Directory.GetCurrentDirectory(),
             "review-words.data.js");
-        WriteReviewPreloadJs(preloadJsPath, reviewPath);
+        WriteReviewPreloadJs(preloadJsPath, reviewPath, keepRows.Count + dropRows.Count, remembered.Count);
 
         // Print strictly aggregate numeric statistics to stdout (never user text,
         // sample snippets, or OOV words).
@@ -723,6 +788,10 @@ internal static class PersonalTyposApp
         Console.WriteLine($"Unambiguous stripped-CS tokens mapped: {strippedCsMappedTokens} ({strippedPct.ToString("0.00", CultureInfo.InvariantCulture)}%)");
         Console.WriteLine($"Combined known + stripped-CS coverage: {coveredTokens} ({totalCovPct.ToString("0.00", CultureInfo.InvariantCulture)}%)");
         Console.WriteLine($"OOV tokens: {oovTokenOccurrences} across {oovByWord.Count} distinct words");
+        if (remembered.Count > 0)
+        {
+            Console.WriteLine($"Remembered decisions loaded: {remembered.Count} (matched in corpus: {rememberedMatchedTypes} types / {rememberedMatchedTokens} tokens)");
+        }
         Console.WriteLine($"Auto-dropped rare/dominated OOV words: {autoDroppedTypes} types / {autoDroppedTokens} tokens (below min-count/days: {autoDroppedLowFreqTypes}, >= {opts.AutoDropRatio.ToString("0.#", CultureInfo.InvariantCulture)}x dominated slips: {autoDroppedDominatedTypes})");
         Console.WriteLine($"Review candidates written: {keepRows.Count + dropRows.Count} rows (KEEP: {keepRows.Count}, DROP: {dropRows.Count})");
         Console.WriteLine($"Review file: {reviewPath}");
@@ -791,10 +860,10 @@ internal static class PersonalTyposApp
         sw.NewLine = "\n";
         sw.WriteLine("# Personal vocabulary and typo review table (generated by personal-typos.cs).");
         sw.WriteLine("# Edit the first column (action) and save before running the 'apply' subcommand:");
-        sw.WriteLine("#   KEEP         : enroll this word as legitimate personal vocabulary (pinned in PersonalModel).");
-        sw.WriteLine("#   DROP         : discard this typo and insert a segment break so adjacent words form zero false bigrams.");
-        sw.WriteLine("#                  (Deleting a line has the same effect as DROP.)");
-        sw.WriteLine("#   MAP:<target> : replace occurrences of this word with <target> (for example MAP:kámo or MAP:the).");
+        sw.WriteLine("#   KEEP            : enroll this word as legitimate personal vocabulary (pinned in PersonalModel).");
+        sw.WriteLine("#   DROP            : discard this typo and insert a segment break so adjacent words form zero false bigrams.");
+        sw.WriteLine("#                     (Deleting a line has the same effect as DROP.)");
+        sw.WriteLine("#   REPLACE:<word>  : replace occurrences of this word with <word> (MAP:<word> is also accepted).");
         sw.WriteLine("action\tword\tcount\tdays\tsources\thint\tsample");
 
         if (keepRows.Count > 0)
@@ -843,7 +912,8 @@ internal static class PersonalTyposApp
     // Emit a plain classic-script JS wrapper next to review-words.tsv so
     // review-table.html and review-cards.html can preload the table directly over
     // file:// URLs without hitting browser fetch() CORS restrictions.
-    private static void WriteReviewPreloadJs(string jsPath, string tsvPath)
+    // Keep `window.__REVIEW_TSV__ = "` on line 1 so existing prefix assertions hold.
+    private static void WriteReviewPreloadJs(string jsPath, string tsvPath, int newCount, int rememberedCount)
     {
         string rawTsv = File.ReadAllText(tsvPath, Encoding.UTF8);
         using var fs = new FileStream(jsPath, FileMode.Create, FileAccess.Write, FileShare.None);
@@ -854,6 +924,14 @@ internal static class PersonalTyposApp
         }))
         {
             writer.WriteStringValue(rawTsv);
+        }
+        fs.Write(";\nwindow.__REVIEW_META__ = "u8);
+        using (var metaWriter = new Utf8JsonWriter(fs))
+        {
+            metaWriter.WriteStartObject();
+            metaWriter.WriteNumber("newCount", newCount);
+            metaWriter.WriteNumber("rememberedCount", rememberedCount);
+            metaWriter.WriteEndObject();
         }
         fs.Write(";\n"u8);
     }
@@ -888,12 +966,30 @@ internal static class PersonalTyposApp
         HashSet<string> englishContextTailOov,
         CorpusLoadStats loadStats)
     {
-        var decisions = ParseReviewTsv(opts.ReviewFile!);
-        var customKeepWords = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (word, dec) in decisions)
+        var mergedRecords = new Dictionary<string, ReviewRecord>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(opts.DecisionsFile) && File.Exists(opts.DecisionsFile))
         {
+            foreach (var (k, rec) in ParseReviewRecords(opts.DecisionsFile))
+                mergedRecords[k] = rec;
+        }
+        if (!string.IsNullOrWhiteSpace(opts.ReviewFile) && File.Exists(opts.ReviewFile))
+        {
+            foreach (var (k, rec) in ParseReviewRecords(opts.ReviewFile))
+                mergedRecords[k] = rec;
+        }
+
+        var decisions = new Dictionary<string, ReviewDecision>(mergedRecords.Count, StringComparer.Ordinal);
+        var keepCasedByLower = new Dictionary<string, string>(StringComparer.Ordinal);
+        var customKeepWords = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (word, rec) in mergedRecords)
+        {
+            var dec = rec.Decision;
+            decisions[word] = dec;
             if (dec.Kind == ReviewDecisionKind.Keep)
             {
+                string pinnedWord = dec.PreferredCase ?? word;
+                keepCasedByLower[word] = pinnedWord;
+                customKeepWords.Add(pinnedWord);
                 customKeepWords.Add(word);
             }
             else if (dec.Kind == ReviewDecisionKind.Map)
@@ -920,10 +1016,25 @@ internal static class PersonalTyposApp
             Directory.CreateDirectory(approvedDir);
 
         var approvedStats = new Dictionary<string, OovAccumulator>(StringComparer.Ordinal);
-        foreach (string kw in customKeepWords)
+        foreach (var (word, rec) in mergedRecords)
         {
-            approvedStats[kw] = new OovAccumulator { Word = kw };
+            if (rec.Decision.Kind == ReviewDecisionKind.Keep)
+            {
+                string pinnedWord = keepCasedByLower[word];
+                approvedStats[pinnedWord] = new OovAccumulator { Word = pinnedWord };
+            }
+            else if (rec.Decision.Kind == ReviewDecisionKind.Map)
+            {
+                foreach (string tgt in rec.Decision.MapTargets)
+                {
+                    string lowTgt = tgt.ToLowerInvariant();
+                    if (!lexicon.IsKnownWord(lowTgt) && HygieneTokenizer.IsValidPersonalWord(tgt) && !approvedStats.ContainsKey(tgt))
+                        approvedStats[tgt] = new OovAccumulator { Word = tgt };
+                }
+            }
         }
+
+        var decidedCorpusStats = new Dictionary<string, OovAccumulator>(mergedRecords.Count, StringComparer.Ordinal);
 
         long messagesEmitted = 0;
         long emptyMessagesSkipped = 0;
@@ -984,6 +1095,17 @@ internal static class PersonalTyposApp
 
                         if (decisions.TryGetValue(w, out var dec))
                         {
+                            if (!string.IsNullOrWhiteSpace(opts.DecisionsFile))
+                            {
+                                if (!decidedCorpusStats.TryGetValue(w, out var decAcc))
+                                {
+                                    decAcc = new OovAccumulator { Word = w };
+                                    decidedCorpusStats[w] = decAcc;
+                                }
+                                var (snip, snipLen) = BuildSanitizedSnippet(flatBefore, flatCursor + i);
+                                decAcc.AddOccurrence(msg.Source.Src, msg.Source.IsAiSource, utcDay, snip, snipLen);
+                            }
+
                             if (dec.Kind == ReviewDecisionKind.Drop)
                             {
                                 typosDropped++;
@@ -1010,7 +1132,8 @@ internal static class PersonalTyposApp
 
                             // ReviewDecisionKind.Keep
                             curSubSeg.Add(tok);
-                            if (approvedStats.TryGetValue(w, out var keepAcc))
+                            string keepKey = keepCasedByLower.GetValueOrDefault(w, w);
+                            if (approvedStats.TryGetValue(keepKey, out var keepAcc))
                                 keepAcc.AddOccurrence(msg.Source.Src, msg.Source.IsAiSource, utcDay, "", 0);
                             continue;
                         }
@@ -1141,11 +1264,24 @@ internal static class PersonalTyposApp
 
         WriteApprovedWordsJson(approvedPath, approvedStats.Values, opts.AiWeight);
 
+        if (!string.IsNullOrWhiteSpace(opts.DecisionsFile))
+        {
+            string fullDecisionsPath = Path.GetFullPath(opts.DecisionsFile);
+            string? decDir = Path.GetDirectoryName(fullDecisionsPath);
+            if (!string.IsNullOrEmpty(decDir))
+                Directory.CreateDirectory(decDir);
+            WriteDecisionsTsv(fullDecisionsPath, mergedRecords, decidedCorpusStats);
+        }
+
         string modeNote = opts.AutoDiscoveredInputs ? " (auto-discovered next to script)" : "";
         int enrolledWords = approvedStats.Values.Count(a => a.Count > 0 && HygieneTokenizer.IsValidPersonalWord(a.Word));
         Console.WriteLine("=== personal-typos apply summary ===");
         Console.WriteLine($"Input files: {opts.InputFiles.Count}{modeNote}");
         Console.WriteLine($"Review decisions loaded: {decisions.Count}");
+        if (!string.IsNullOrWhiteSpace(opts.DecisionsFile))
+        {
+            Console.WriteLine($"Persistent decisions saved: {Path.GetFullPath(opts.DecisionsFile)} ({mergedRecords.Count} words)");
+        }
         Console.WriteLine($"Self-corrections (*word / word*) applied: {loadStats.CorrectionsApplied}");
         Console.WriteLine($"MAP:<target> replacements applied: {mapReplacements}");
         Console.WriteLine($"OOV/DROP typos removed (with segment breaks): {typosDropped}");
@@ -1160,9 +1296,9 @@ internal static class PersonalTyposApp
         return 0;
     }
 
-    private static Dictionary<string, ReviewDecision> ParseReviewTsv(string path)
+    private static Dictionary<string, ReviewRecord> ParseReviewRecords(string path)
     {
-        var map = new Dictionary<string, ReviewDecision>(StringComparer.Ordinal);
+        var map = new Dictionary<string, ReviewRecord>(StringComparer.Ordinal);
         int lineNo = 0;
         foreach (string rawLine in File.ReadLines(path, Encoding.UTF8))
         {
@@ -1174,40 +1310,128 @@ internal static class PersonalTyposApp
             string[] cols = rawLine.Split('\t');
             if (cols.Length < 2) continue;
             string actionRaw = cols[0].Trim();
-            string word = cols[1].Trim().ToLowerInvariant();
+            string rawWord = cols[1].Trim().Normalize(NormalizationForm.FormC);
+            string word = rawWord.ToLowerInvariant();
             if (actionRaw.Equals("action", StringComparison.OrdinalIgnoreCase) && word == "word")
                 continue;
             if (word.Length == 0) continue;
 
+            int count = cols.Length > 2 && int.TryParse(cols[2].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int c) ? c : 0;
+            int days = cols.Length > 3 && int.TryParse(cols[3].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int d) ? d : 0;
+            string sources = cols.Length > 4 ? cols[4].Trim() : "";
+            string hint = cols.Length > 5 ? cols[5].Trim() : "";
+            string sample = cols.Length > 6 ? cols[6].Trim() : "";
+
+            ReviewDecision dec;
             if (actionRaw.Equals("KEEP", StringComparison.OrdinalIgnoreCase))
             {
-                map[word] = new ReviewDecision(ReviewDecisionKind.Keep, []);
+                string? prefCase = !string.Equals(rawWord, word, StringComparison.Ordinal) && HygieneTokenizer.IsValidPersonalWord(rawWord)
+                    ? rawWord
+                    : null;
+                dec = new ReviewDecision(ReviewDecisionKind.Keep, [], prefCase);
             }
             else if (actionRaw.Equals("DROP", StringComparison.OrdinalIgnoreCase))
             {
-                map[word] = new ReviewDecision(ReviewDecisionKind.Drop, []);
+                dec = new ReviewDecision(ReviewDecisionKind.Drop, []);
             }
-            else if (actionRaw.StartsWith("MAP:", StringComparison.OrdinalIgnoreCase))
+            else if (actionRaw.StartsWith("MAP:", StringComparison.OrdinalIgnoreCase) ||
+                     actionRaw.StartsWith("REPLACE:", StringComparison.OrdinalIgnoreCase))
             {
-                string targetPart = actionRaw[4..].Trim().Normalize(NormalizationForm.FormC).Replace('\u2019', '\'');
+                int colonIdx = actionRaw.IndexOf(':');
+                string targetPart = actionRaw[(colonIdx + 1)..].Trim().Normalize(NormalizationForm.FormC).Replace('\u2019', '\'');
                 string[] targets = targetPart
                     .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                if (targets.Length == 0)
-                {
-                    map[word] = new ReviewDecision(ReviewDecisionKind.Drop, []);
-                }
-                else
-                {
-                    map[word] = new ReviewDecision(ReviewDecisionKind.Map, targets);
-                }
+                dec = targets.Length == 0
+                    ? new ReviewDecision(ReviewDecisionKind.Drop, [])
+                    : new ReviewDecision(ReviewDecisionKind.Map, targets);
             }
             else
             {
                 throw new FormatException(
-                    $"Invalid action '{actionRaw}' on line {lineNo} of '{path}'. Expected KEEP, DROP, or MAP:<target>.");
+                    $"Invalid action '{actionRaw}' on line {lineNo} of '{path}'. Expected KEEP, DROP, REPLACE:<target>, or MAP:<target>.");
             }
+
+            string displayWord = dec.PreferredCase ?? word;
+            map[word] = new ReviewRecord(dec, displayWord, count, days, sources, hint, sample);
         }
         return map;
+    }
+
+    private static void WriteDecisionsTsv(
+        string path,
+        Dictionary<string, ReviewRecord> records,
+        Dictionary<string, OovAccumulator> seenStats)
+    {
+        var rows = new List<(string Key, ReviewRecord Rec, int EffectiveCount)>(records.Count);
+        foreach (var (key, rec) in records)
+        {
+            int cnt = seenStats.TryGetValue(key, out var acc) ? acc.Count : rec.Count;
+            rows.Add((key, rec, cnt));
+        }
+
+        rows.Sort((a, b) =>
+        {
+            bool aDrop = a.Rec.Decision.Kind == ReviewDecisionKind.Drop;
+            bool bDrop = b.Rec.Decision.Kind == ReviewDecisionKind.Drop;
+            if (aDrop != bDrop) return aDrop ? 1 : -1;
+            int cmp = b.EffectiveCount.CompareTo(a.EffectiveCount);
+            if (cmp != 0) return cmp;
+            return string.CompareOrdinal(a.Key, b.Key);
+        });
+
+        using var sw = new StreamWriter(path, append: false, Utf8NoBom);
+        sw.NewLine = "\n";
+        sw.WriteLine("# Persistent personal vocabulary and typo decisions (remembered across runs).");
+        sw.WriteLine("# Words listed here are applied automatically and will not be asked again.");
+        sw.WriteLine("# Actions: KEEP | DROP | REPLACE:<target> (or MAP:<target>).");
+        sw.WriteLine("action\tword\tcount\tdays\tsources\thint\tsample");
+
+        bool wroteKeepHeader = false;
+        bool wroteDropHeader = false;
+
+        foreach (var (key, rec, _) in rows)
+        {
+            var dec = rec.Decision;
+            if (dec.Kind == ReviewDecisionKind.Drop)
+            {
+                if (!wroteDropHeader)
+                {
+                    sw.WriteLine("# --- DROP decisions ---");
+                    wroteDropHeader = true;
+                }
+            }
+            else if (!wroteKeepHeader)
+            {
+                sw.WriteLine("# --- KEEP and REPLACE/MAP decisions ---");
+                wroteKeepHeader = true;
+            }
+
+            string actionStr = dec.Kind switch
+            {
+                ReviewDecisionKind.Keep => "KEEP",
+                ReviewDecisionKind.Drop => "DROP",
+                ReviewDecisionKind.Map => "MAP:" + string.Join(' ', dec.MapTargets),
+                _ => "DROP",
+            };
+
+            if (seenStats.TryGetValue(key, out var acc) && acc.Count > 0)
+            {
+                string sources = string.Join(
+                    ',',
+                    acc.Sources
+                        .OrderByDescending(kv => kv.Value)
+                        .ThenBy(kv => kv.Key, StringComparer.Ordinal)
+                        .Select(kv => $"{kv.Key}:{kv.Value}"));
+                string sample = !string.IsNullOrEmpty(acc.Sample) ? acc.Sample : rec.Sample;
+                string safeSample = sample.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+                sw.WriteLine($"{actionStr}\t{rec.DisplayWord}\t{acc.Count.ToString(CultureInfo.InvariantCulture)}\t{acc.UtcDays.Count.ToString(CultureInfo.InvariantCulture)}\t{sources}\t{rec.Hint}\t{safeSample}");
+            }
+            else
+            {
+                string safeSample = rec.Sample.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+                sw.WriteLine($"{actionStr}\t{rec.DisplayWord}\t{rec.Count.ToString(CultureInfo.InvariantCulture)}\t{rec.Days.ToString(CultureInfo.InvariantCulture)}\t{rec.Sources}\t{rec.Hint}\t{safeSample}");
+            }
+        }
     }
 
     private static void WriteApprovedWordsJson(
@@ -1313,6 +1537,10 @@ internal static class CorpusReader
 
         foreach (string file in inputFiles)
         {
+            // Reset per-source correction lookback at each file boundary so a
+            // leading *word in one chat file never mutates the final message of
+            // a separate chat file from the same platform.
+            lastIdxBySrc.Clear();
             string fallbackSrc = InferSourceFromPath(file);
             foreach (string line in File.ReadLines(file, Encoding.UTF8))
             {

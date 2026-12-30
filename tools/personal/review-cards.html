@@ -444,16 +444,17 @@
     .empty-state p { margin: 0 0 16px; color: var(--muted); }
   </style>
   <script src="./personal-work/review-words.data.js"></script>
+  <script src="./work/review-words.data.js"></script>
   <script src="./review-words.data.js"></script>
 </head>
 <body>
   <div class="topbar">
     <span class="title">Card Whiz Triage</span>
-    <button class="btn" id="btnOpen">Open TSV</button>
+    <button class="btn" id="btnOpen" title="Open review-words.tsv or work/decisions.tsv">Open TSV</button>
     <input type="file" id="fileInput" accept=".tsv,text/tab-separated-values,text/plain" hidden>
     <button class="btn btn-primary" id="btnSave">Save TSV (Ctrl+S)</button>
     <select class="queue-select" id="queueSelect" title="Filter which items appear in the card deck">
-      <option value="all">Deck: All items</option>
+      <option value="all">Deck: All new items</option>
       <option value="keep">Deck: KEEP rows</option>
       <option value="drop">Deck: DROP rows</option>
       <option value="hinted">Deck: Has neighbor hint</option>
@@ -472,10 +473,10 @@
 
   <div class="stage">
     <div id="emptyState" class="empty-state" hidden>
-      <h2>Load review-words.tsv</h2>
-      <p>Click <strong>Open TSV</strong> or drag and drop <code>personal-work/review-words.tsv</code> anywhere on this window.<br>
-      (Re-running <code>dotnet personal-typos.cs analyze</code> also writes <code>review-words.data.js</code> so this page preloads automatically.)</p>
-      <button class="btn btn-primary" id="btnOpenHero">Open review-words.tsv</button>
+      <h2 id="emptyTitle">Load review-words.tsv</h2>
+      <p id="emptyDesc">Click <strong>Open TSV</strong> or drag and drop <code>work/review-words.tsv</code> (or <code>work/decisions.tsv</code>) anywhere on this window.<br>
+      (Running <code>dotnet personal.cs</code> writes <code>work/review-words.data.js</code> so new words preload automatically.)</p>
+      <button class="btn btn-primary" id="btnOpenHero">Open TSV</button>
     </div>
 
     <div class="trail-bar" id="trailBar" hidden></div>
@@ -501,7 +502,7 @@
         <div class="hint-panel" id="hintPanel"></div>
 
         <div class="map-modal" id="mapModal">
-          <label for="mapInput">MAP:</label>
+          <label for="mapInput">REPLACE:</label>
           <input id="mapInput" type="text" placeholder="Type replacement word and press Enter">
           <button class="btn btn-primary" id="mapConfirm">Apply (Enter)</button>
           <button class="btn" id="mapCancel">Cancel (Esc)</button>
@@ -528,11 +529,11 @@
       </button>
       <button class="keybtn k-map" id="dockQuickMap">
         <span class="keycaps"><span class="cap">Q</span></span>
-        <span class="keydesc" id="dockQuickDesc">Quick MAP Hint</span>
+        <span class="keydesc" id="dockQuickDesc">Quick REPLACE Hint</span>
       </button>
       <button class="keybtn k-map" id="dockCustomMap">
-        <span class="keycaps"><span class="cap">M</span><span class="cap">3</span></span>
-        <span class="keydesc">Custom MAP...</span>
+        <span class="keycaps"><span class="cap">R</span><span class="cap">M</span><span class="cap">3</span></span>
+        <span class="keydesc">Custom REPLACE...</span>
       </button>
     </div>
   </div>
@@ -593,7 +594,8 @@
 
       function parseActionString(raw) {
         const t = (raw || '').trim();
-        if (/^MAP:/i.test(t)) return { kind: 'MAP', mapTarget: t.slice(4).trim() };
+        const m = /^(?:MAP|REPLACE):(.*)$/i.exec(t);
+        if (m) return { kind: 'MAP', mapTarget: m[1].trim() };
         if (/^DROP$/i.test(t)) return { kind: 'DROP', mapTarget: '' };
         return { kind: 'KEEP', mapTarget: '' };
       }
@@ -668,11 +670,12 @@
       }
 
       function serializeTsv() {
-        const out = [...headerComments, 'action\tword\tcount\tdays\tsources\thint\tsample'];
+        const filteredHeaders = headerComments.filter((h) => !/^#\s*status:\s*reviewed\b/i.test(h.trim()));
+        const out = ['# status: reviewed', ...filteredHeaders, 'action\tword\tcount\tdays\tsources\thint\tsample'];
         const keepBlock = rows.filter((r) => r.kind !== 'DROP');
         const dropBlock = rows.filter((r) => r.kind === 'DROP');
         if (keepBlock.length) {
-          out.push('# --- KEEP and MAP decisions ---');
+          out.push('# --- KEEP and REPLACE/MAP decisions ---');
           for (const r of keepBlock) {
             out.push([formatAction(r), r.word, r.count, r.days, r.sources, r.hint, r.sample].join('\t'));
           }
@@ -740,6 +743,13 @@
         }
 
         const hasRows = rows.length > 0;
+        const remCount = Number(window.__REVIEW_META__?.rememberedCount || 0);
+        if (!hasRows && remCount > 0) {
+          document.getElementById('emptyTitle').textContent = 'All caught up: 0 new words to review';
+          document.getElementById('emptyDesc').innerHTML =
+            `<strong>${remCount}</strong> previous KEEP / DROP / REPLACE decisions are remembered in <code>work/decisions.tsv</code>.<br>` +
+            `Click <strong>Open TSV</strong> if you want to inspect or edit <code>work/decisions.tsv</code>.`;
+        }
         emptyState.hidden = hasRows;
         trailBar.hidden = !hasRows;
         cardShell.hidden = !hasRows;
@@ -776,11 +786,14 @@
           else mapC++;
           if (isModified(r)) modC++;
         }
+        const remCount = Number(window.__REVIEW_META__?.rememberedCount || 0);
+        const remBadge = remCount > 0 ? `<span class="t-mod" title="Previously saved decisions in work/decisions.tsv">REMEMBERED ${remCount}</span>` : '';
         tallies.innerHTML =
           `<span class="t-keep">KEEP ${keepC}</span>` +
           `<span class="t-drop">DROP ${dropC}</span>` +
-          `<span class="t-map">MAP ${mapC}</span>` +
-          `<span class="t-mod">EDITED ${modC}</span>`;
+          `<span class="t-map">REPLACE ${mapC}</span>` +
+          `<span class="t-mod">EDITED ${modC}</span>` +
+          remBadge;
       }
 
       function renderCard() {
@@ -840,7 +853,7 @@
         } else {
           card.classList.add('state-map');
           actionBanner.className = 'action-banner banner-map';
-          actionBanner.textContent = `MAP -> ${r.mapTarget}`;
+          actionBanner.textContent = `REPLACE -> ${r.mapTarget}`;
         }
 
         editedBadge.hidden = !isModified(r);
@@ -882,9 +895,9 @@
             `<div>${isLikely ? 'Dominant neighbor (>= 15x):' : '1-edit dictionary neighbor:'} ` +
             `<span class="hint-target-word">${escapeHtml(r.hintTarget)}</span> ` +
             `<span style="color:var(--muted)">(${escapeHtml(r.hintDetail)})</span></div>` +
-            `<div style="color:var(--map-fg)">Press <span class="cap">Q</span> for MAP:${escapeHtml(r.hintTarget)}</div>`;
+            `<div style="color:var(--map-fg)">Press <span class="cap">Q</span> for REPLACE:${escapeHtml(r.hintTarget)}</div>`;
           dockQuickMap.disabled = false;
-          dockQuickDesc.textContent = `MAP:${r.hintTarget}`;
+          dockQuickDesc.textContent = `REPLACE:${r.hintTarget}`;
         } else {
           hintPanel.className = 'hint-panel';
           hintPanel.innerHTML = `<div>Hint: <span style="color:var(--fg)">${escapeHtml(r.hint || 'SLANG_OR_CUSTOM')}</span></div>` +
@@ -1153,7 +1166,7 @@
             e.preventDefault();
             applyDecisionAndAdvance('MAP', r.hintTarget);
           }
-        } else if (low === 'm' || e.key === '3') {
+        } else if (low === 'm' || low === 'r' || e.key === '3') {
           e.preventDefault();
           openCustomMapModal();
         } else if (low === 'z' || low === 'u') {
