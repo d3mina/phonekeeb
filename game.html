@@ -36,13 +36,28 @@ body {
 @media (min-width: 520px) {
   body { max-width: 480px; margin: 0 auto; }
 }
-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 8px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 8px; }
 h1 { font-size: 18px; margin: 0; }
-a { color: var(--fg); }
+a { color: var(--fg); font-size: 13px; }
 label { font-size: 13px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
 button { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 8px;
   border: 1px solid var(--line); background: var(--panel); color: var(--fg); }
 button:disabled { opacity: .45; }
+
+/* mode switch: segmented Letters | Word flow toggle */
+.mode-switch {
+  display: inline-flex; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel); overflow: hidden;
+}
+.mode-switch button {
+  border: 0; border-radius: 0; padding: 4px 10px; font-size: 12px;
+  background: transparent; color: var(--muted); cursor: pointer;
+}
+.mode-switch button + button { border-left: 1px solid var(--line); }
+.mode-switch button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+  color: var(--accent); font-weight: 600;
+}
 
 .bar { display: flex; gap: 10px; align-items: baseline; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
 .bar b { color: var(--fg); font-size: 13px; }
@@ -53,7 +68,21 @@ button:disabled { opacity: .45; }
   font-size: 54px; line-height: 1; font-weight: 600; min-width: 1.2em; text-align: center;
   background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px 14px;
 }
+#prompt.word-prompt {
+  font-size: 36px; letter-spacing: 0.06em; padding: 10px 14px; min-width: 2.6em;
+  display: inline-flex; align-items: baseline; justify-content: center; gap: 2px;
+}
+.wch { display: inline-block; padding: 0 2px; border-radius: 4px; transition: color .12s, background .12s; }
+.wch.done { color: var(--ok); }
+.wch.active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--panel));
+  text-decoration: underline; text-underline-offset: 4px;
+}
+.wch.todo { color: var(--muted); }
+.wch.bad { color: var(--bad); background: var(--badbg); }
 #promptNote { font-size: 13px; color: var(--muted); }
+.stroke-cue { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }
 
 /* the drawing pad. No letters are drawn on it on purpose: the drill is
    recall, and a visible map turns it back into copying. */
@@ -109,6 +138,24 @@ button:disabled { opacity: .45; }
   stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; paint-order: stroke; }
 .stroke { stroke: currentColor; stroke-width: 3; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .start, .head { fill: currentColor; }
+.word-stroke { stroke-width: 2.6; opacity: 0.9; }
+.word-join { fill: none; stroke: var(--muted); stroke-width: 1.4; stroke-dasharray: 3 3; opacity: 0.6; }
+.word-join.eight { stroke: var(--ok); stroke-dasharray: none; opacity: 0.75; }
+.word-badge-bg { fill: var(--panel); stroke: currentColor; stroke-width: 1.6; }
+.word-badge-txt { fill: currentColor; font-size: 9px; font-weight: 700; text-anchor: middle; }
+.word-preview { font-weight: 600; }
+.join-tags {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 4px;
+  margin: 4px 0 6px; font-size: 11px;
+}
+.join-tag {
+  padding: 2px 6px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--panel); color: var(--muted);
+}
+.join-tag.eight { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); color: var(--ok); background: var(--okbg); }
+.word-steps { margin: 4px 0 8px; padding: 0; list-style: none; font-size: 12px; color: var(--fg); }
+.word-steps li { padding: 2px 0; }
+.hint-close { margin-top: 6px; }
 
 /* mastery strip: one chip per letter in the pool, colored by box */
 #stats { list-style: none; display: flex; flex-wrap: wrap; gap: 4px; padding: 0; margin: 10px 0 0; }
@@ -131,6 +178,10 @@ p.hint { font-size: 13px; color: var(--muted); max-width: 62ch; margin: 12px 0 0
   <h1>Practice</h1>
   <a href="./">&larr; keyboard</a>
   <a href="cards.html">cards</a>
+  <div class="mode-switch" role="group" aria-label="Practice mode">
+    <button id="modeLetters" type="button" data-mode="letters" aria-pressed="true">Letters</button>
+    <button id="modeWords" type="button" data-mode="words" aria-pressed="false">Word flow</button>
+  </div>
   <label>Layout
     <!-- options are generated from the LAYOUTS registry in layouts.js -->
     <select id="layoutMode"></select>
@@ -167,7 +218,7 @@ p.hint { font-size: 13px; color: var(--muted); max-width: 62ch; margin: 12px 0 0
 
 <ul id="stats"></ul>
 
-<p class="hint">The pad is deliberately blank. Knowing which loop to
+<p id="hintText" class="hint">The pad is deliberately blank. Knowing which loop to
 draw is the hard part of this keyboard, and a visible map practises the
 easy part instead. Miss one and it comes back soon; get it right and it
 waits longer. Ring 1 is eight letters and covers most typing, so the

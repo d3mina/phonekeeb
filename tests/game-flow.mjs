@@ -16,7 +16,7 @@ import { createRequire } from 'node:module';
 const pwDir = process.env.PW_DIR ?? path.join(os.homedir(), 'pw');
 const { chromium } = createRequire(path.join(pwDir, 'package.json'))('playwright');
 
-const URL = process.env.URL ?? 'http://localhost:8080';
+const URL = process.env.BASE_URL ?? process.env.URL ?? 'http://127.0.0.1:8080';
 
 let failures = 0;
 const check = (name, ok, detail) => {
@@ -230,6 +230,135 @@ const padHasText = await page.evaluate(() => {
   return typeof c.getContext('2d').fillText === 'function' && c.dataset.showsLetters === 'true';
 });
 check('pad does not show the letter map', !padHasText);
+
+// --- 8. Word flow mode: switch, continuous pass, miss + trace, isolation ---
+const lettersStoreBefore = await page.evaluate(() => localStorage.getItem('phonekeeb.game.v1'));
+
+await page.click('#modeWords');
+await page.waitForSelector('#prompt.word-prompt');
+check('Word flow mode activates',
+  await page.locator('#modeWords').getAttribute('aria-pressed') === 'true'
+  && await page.locator('#modeLetters').getAttribute('aria-pressed') === 'false');
+check('Word flow starts on Tier 1',
+  (await page.locator('#level').textContent()).includes('Tier 1'),
+  await page.locator('#level').textContent());
+
+async function slotsOfWordPrompt(layoutName = 'urza-layout') {
+  const display = (await page.locator('#prompt').textContent()).trim();
+  const data = await page.evaluate(async ({ word, id }) => {
+    const [{ buildLayout }, { slotOf, flowJoin }] = await Promise.all([
+      import('./layouts.js'), import('./layout.js'),
+    ]);
+    const layout = buildLayout(id);
+    const stroke = word.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const slots = [...stroke].map((ch) => ({ letter: ch, ...slotOf(layout, ch) }));
+    const allEight = slots.length > 1 && slots.slice(0, -1).every((s, i) => flowJoin(s, slots[i + 1]).eight);
+    return { display: word, stroke, slots, allEight };
+  }, { word: display, id: layoutName });
+  return data;
+}
+
+// Draw an entire multi-letter word in one continuous gesture without
+// lifting the finger between letters.
+async function drawContinuousWord(slots, onAfterLetter) {
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  for (let i = 0; i < slots.length; i++) {
+    const { from, to } = strokeFor(slots[i].sector, slots[i].direction, slots[i].crossings);
+    const step = from < to ? 8 : -8;
+    await page.mouse.move(...pt(from), { steps: 3 });
+    for (let a = from; step > 0 ? a <= to : a >= to; a += step) await page.mouse.move(...pt(a));
+    await page.mouse.move(cx, cy, { steps: 4 });
+    if (onAfterLetter) await onAfterLetter(i);
+  }
+  await page.mouse.up();
+}
+
+const firstWord = await slotsOfWordPrompt('urza-layout');
+check('first Word flow prompt is a pure figure-eight word on urza',
+  firstWord.allEight && firstWord.slots.length >= 2,
+  `${firstWord.display} (${firstWord.stroke})`);
+
+let midProgressSeen = false;
+await drawContinuousWord(firstWord.slots, async (i) => {
+  if (i === 0 && firstWord.slots.length > 1) {
+    const doneCount = await page.locator('#prompt .wch.done').count();
+    const activeCount = await page.locator('#prompt .wch.active').count();
+    midProgressSeen = doneCount === 1 && activeCount === 1;
+  }
+});
+check('live prompt highlights completed and active letters mid-stroke', midProgressSeen);
+
+await page.waitForSelector('#feedback.ok, #feedback.bad');
+check(`continuous "${firstWord.display}" grades as right`,
+  await page.locator('#feedback.ok').count() === 1,
+  await page.locator('.verdict').textContent());
+check('unbroken flow is celebrated in verdict',
+  (await page.locator('.verdict').textContent()).includes('Unbroken'),
+  await page.locator('.verdict').textContent());
+check('multi-loop reveal SVG renders one numbered badge per letter',
+  await page.locator('.reveal svg .word-badge').count() === firstWord.slots.length);
+await checkVisible('word flow right-answer panel is on screen');
+
+// Miss -> Trace it multi-loop ghost path overlay.
+await page.click('#nextBtn');
+await page.waitForSelector('#nextBtn', { state: 'hidden' });
+const secondWord = await slotsOfWordPrompt('urza-layout');
+check('Word flow scheduler does not repeat the same word immediately',
+  secondWord.stroke !== firstWord.stroke,
+  `got ${secondWord.display} twice`);
+
+const blankPadData = await page.evaluate(() => document.getElementById('pad').toDataURL());
+const wrongWordDir = secondWord.slots[0].direction === 'CW' ? 'CCW' : 'CW';
+await draw(strokeFor(secondWord.slots[0].sector, wrongWordDir, 1));
+await page.waitForSelector('#feedback.bad');
+check(`wrong first letter on "${secondWord.display}" grades as wrong`,
+  await page.locator('#feedback.bad').count() === 1,
+  await page.locator('.verdict').textContent());
+check('Trace it is offered after a Word flow miss', await page.locator('#traceBtn').isVisible());
+
+await page.click('#traceBtn');
+await page.waitForSelector('#feedback.idle', { state: 'attached' });
+const wordGhostData = await page.evaluate(() => document.getElementById('pad').toDataURL());
+check('multi-loop ghost overlay draws onto the pad', wordGhostData !== blankPadData);
+
+const wordsBeforeTrace = await page.evaluate(() => localStorage.getItem('phonekeeb.game.words.v1'));
+await drawContinuousWord(secondWord.slots);
+check('continuous multi-loop trace completes cleanly',
+  (await page.locator('#promptNote').textContent()).includes('that is the flow'),
+  await page.locator('#promptNote').textContent());
+const wordsAfterTrace = await page.evaluate(() => localStorage.getItem('phonekeeb.game.words.v1'));
+check('Word flow tracing does not score', wordsBeforeTrace === wordsAfterTrace);
+
+// Layout isolation & persistence under phonekeeb.game.words.v1 without
+// mutating phonekeeb.game.v1.
+const wordStore = await page.evaluate(() => JSON.parse(localStorage.getItem('phonekeeb.game.words.v1') || '{}'));
+check('Word flow persists under phonekeeb.game.words.v1 for active layout',
+  wordStore['urza-layout']?.step === 2,
+  JSON.stringify(wordStore).slice(0, 140));
+
+await page.selectOption('#layoutMode', 'original-8pen');
+check('switching layout isolates Word flow progress',
+  (await page.locator('#step').textContent()).startsWith('0 '),
+  await page.locator('#step').textContent());
+const origWord = await slotsOfWordPrompt('original-8pen');
+check('original-8pen Word flow Tier 1 picks its own figure-eight word',
+  origWord.allEight,
+  `${origWord.display} on original-8pen`);
+
+await page.selectOption('#layoutMode', 'urza-layout');
+check('switching back restores urza Word flow progress',
+  (await page.locator('#step').textContent()).startsWith('2 '),
+  await page.locator('#step').textContent());
+
+const lettersStoreAfter = await page.evaluate(() => localStorage.getItem('phonekeeb.game.v1'));
+check('Word flow never mutates phonekeeb.game.v1', lettersStoreBefore === lettersStoreAfter);
+
+await page.click('#modeLetters');
+check('switching back to Letters mode restores single-letter progress',
+  (await page.locator('#step').textContent()).startsWith('3 ')
+  && await page.locator('#modeLetters').getAttribute('aria-pressed') === 'true',
+  await page.locator('#step').textContent());
 
 await page.screenshot({ path: process.env.SHOT ?? '/tmp/game-flow.png', fullPage: true });
 await browser.close();
