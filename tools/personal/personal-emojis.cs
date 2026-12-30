@@ -5,11 +5,11 @@
 // Personal Emoji & Context Inspector for Signal and Discord exports.
 // Self-contained single-file .NET 11 app (zero NuGet packages, zero external binaries).
 //
-// Drop next to your signal*.jsonl / discord*.jsonl exports and run:
+// Drop next to your signal*.jsonl / discord*.jsonl exports (or inside tools/personal/) and run:
 //   dotnet personal-emojis.cs
 // Or pass explicit files / folders (supports exported .jsonl, raw Signal main.jsonl,
 // and raw DiscordChatExporter .json files):
-//   dotnet tools/personal-emojis/personal-emojis.cs <files-or-folders...> [-o emoji-report.html]
+//   dotnet tools/personal/personal-emojis.cs <files-or-folders...> [-o emoji-report.html]
 
 using System.Buffers;
 using System.Diagnostics;
@@ -63,6 +63,7 @@ internal sealed class CliOptions
     public bool IncludeAi;
     public bool Recursive;
     public bool ShowSnippetsInConsole;
+    public bool QuietSummary;
     public bool OpenBrowser;
     public int TopEmojisConsole = 25;
     public int TopTriggersConsole = 30;
@@ -152,7 +153,7 @@ internal static class EmojiInspectorApp
         var report = CorpusAnalyzer.Analyze(loadSummary.Messages, opts.MinTriggerHits);
         sw.Stop();
 
-        string outHtml = ResolveOutputHtmlPath(opts.OutputHtmlPath, inputFiles, autoDiscovered);
+        string outHtml = ResolveOutputHtmlPath(opts.OutputHtmlPath, inputFiles, autoDiscovered, scriptDir);
         string? outDir = Path.GetDirectoryName(outHtml);
         if (!string.IsNullOrEmpty(outDir))
         {
@@ -221,6 +222,9 @@ internal static class EmojiInspectorApp
                 case "--snippets":
                     opts.ShowSnippetsInConsole = true;
                     break;
+                case "--quiet-summary":
+                    opts.QuietSummary = true;
+                    break;
                 case "--open":
                     opts.OpenBrowser = true;
                     break;
@@ -274,6 +278,7 @@ internal static class EmojiInspectorApp
         w.WriteLine("  --min-hits <n>            Minimum trigger occurrences for Context -> Emoji table (default: 3)");
         w.WriteLine("  --top <n>                 Rows to show in terminal tables (default: 25)");
         w.WriteLine("  --snippets                Also print sample message snippets to terminal stdout");
+        w.WriteLine("  --quiet-summary           Print aggregate numeric counts only (no trigger words on stdout)");
         w.WriteLine("  --include-ai              Include claude/chatgpt messages (skipped by default)");
         w.WriteLine("  --recursive               Scan subdirectories when a folder is given");
         w.WriteLine("  --open                    Open emoji-report.html in your default browser when done");
@@ -373,9 +378,16 @@ internal static class EmojiInspectorApp
             return files;
         }
 
-        // Auto-discover *.jsonl in current working directory, then script directory.
+        // Auto-discover *.jsonl in current working directory, script directory, or
+        // unified pipeline work/normalized/ directory.
         string cwd = Directory.GetCurrentDirectory();
-        foreach (string dir in new[] { cwd, scriptDir })
+        foreach (string dir in new[]
+        {
+            cwd,
+            scriptDir,
+            Path.Combine(scriptDir, "work", "normalized"),
+            Path.Combine(cwd, "work", "normalized"),
+        })
         {
             if (!Directory.Exists(dir)) continue;
             foreach (string p in Directory.EnumerateFiles(dir, "*.jsonl", SearchOption.TopDirectoryOnly)
@@ -405,7 +417,7 @@ internal static class EmojiInspectorApp
         fileName.StartsWith("chatgpt", StringComparison.OrdinalIgnoreCase) ||
         fileName.StartsWith("gpt", StringComparison.OrdinalIgnoreCase);
 
-    private static string ResolveOutputHtmlPath(string? rawOut, List<string> inputFiles, bool autoDiscovered)
+    private static string ResolveOutputHtmlPath(string? rawOut, List<string> inputFiles, bool autoDiscovered, string scriptDir)
     {
         if (!string.IsNullOrWhiteSpace(rawOut))
         {
@@ -423,7 +435,21 @@ internal static class EmojiInspectorApp
         {
             string? dir = Path.GetDirectoryName(inputFiles[0]);
             if (!string.IsNullOrEmpty(dir))
+            {
+                // When auto-discovered from tools/personal/work/normalized/, write
+                // directly into sibling ./output/emoji-report.html.
+                if (Path.GetFileName(dir).Equals("normalized", StringComparison.OrdinalIgnoreCase))
+                {
+                    string? parent = Directory.GetParent(dir)?.FullName;
+                    if (parent is not null && Path.GetFileName(parent).Equals("work", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string? root = Directory.GetParent(parent)?.FullName;
+                        if (!string.IsNullOrEmpty(root))
+                            return Path.Combine(root, "output", "emoji-report.html");
+                    }
+                }
                 return Path.Combine(dir, "emoji-report.html");
+            }
         }
 
         return Path.Combine(Directory.GetCurrentDirectory(), "emoji-report.html");
@@ -2180,14 +2206,28 @@ internal static class ConsoleReporter
         if (all.DiscordShortcodes.Count > 0)
         {
             int scTotal = all.DiscordShortcodes.Values.Sum();
-            var topSc = all.DiscordShortcodes.OrderByDescending(kv => kv.Value).Take(5).Select(kv => $"{kv.Key} ({kv.Value})");
-            Console.WriteLine($"Discord :shortcodes:: {scTotal:N0} total across {all.DiscordShortcodes.Count:N0} custom emotes ({string.Join(", ", topSc)})");
+            if (opts.QuietSummary)
+            {
+                Console.WriteLine($"Discord :shortcodes:: {scTotal:N0} total across {all.DiscordShortcodes.Count:N0} custom emotes");
+            }
+            else
+            {
+                var topSc = all.DiscordShortcodes.OrderByDescending(kv => kv.Value).Take(5).Select(kv => $"{kv.Key} ({kv.Value})");
+                Console.WriteLine($"Discord :shortcodes:: {scTotal:N0} total across {all.DiscordShortcodes.Count:N0} custom emotes ({string.Join(", ", topSc)})");
+            }
         }
         if (all.AsciiEmoticons.Count > 0)
         {
             int emTotal = all.AsciiEmoticons.Values.Sum(v => v.Count);
-            var topEm = all.AsciiEmoticons.OrderByDescending(kv => kv.Value.Count).Take(6).Select(kv => $"{kv.Key} ({kv.Value.Count})");
-            Console.WriteLine($"ASCII emoticons     : {emTotal:N0} total ({string.Join(", ", topEm)})");
+            if (opts.QuietSummary)
+            {
+                Console.WriteLine($"ASCII emoticons     : {emTotal:N0} total across {all.AsciiEmoticons.Count:N0} forms");
+            }
+            else
+            {
+                var topEm = all.AsciiEmoticons.OrderByDescending(kv => kv.Value.Count).Take(6).Select(kv => $"{kv.Key} ({kv.Value.Count})");
+                Console.WriteLine($"ASCII emoticons     : {emTotal:N0} total ({string.Join(", ", topEm)})");
+            }
         }
 
         if (all.TotalEmojiBursts == 0)
@@ -2205,6 +2245,12 @@ internal static class ConsoleReporter
             int c = all.Placements[p];
             double pct = 100.0 * c / all.TotalEmojiBursts;
             Console.WriteLine($"  {PlacementLabels[p]} : {c,7:N0} ({pct,5:F1}%)");
+        }
+
+        if (opts.QuietSummary)
+        {
+            Console.WriteLine($"Interactive HTML explorer ({elapsedSec:F2}s): {htmlPath}");
+            return;
         }
 
         Console.WriteLine();
