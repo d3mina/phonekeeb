@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.IO;
 using System.Windows;
 using QType.App.Modes;
@@ -377,9 +376,12 @@ internal sealed class UnifiedTrayController : IDisposable
     {
         _coordinator = coordinator;
         _activeMode = settings.Mode;
-        foreach (OverlayMode m in Enum.GetValues<OverlayMode>())
-            _modeIcons[m] = CreateBadgeIcon(Program.ModeBadge(m), Program.ModeAccent(m), paused: false);
-        (_pausedIcon, _pausedHandle) = CreateBadgeIcon("||", DrawingColor.FromArgb(120, 126, 138), paused: true);
+        using (var masterBmp = AppIconAssets.LoadGdiMaster())
+        {
+            foreach (OverlayMode m in Enum.GetValues<OverlayMode>())
+                _modeIcons[m] = AppIconAssets.CreateTrayIcon(masterBmp, Program.ModeAccent(m), paused: false);
+            (_pausedIcon, _pausedHandle) = AppIconAssets.CreateTrayIcon(masterBmp, DrawingColor.FromArgb(120, 126, 138), paused: true);
+        }
 
         _menu = new WinForms.ContextMenuStrip();
         var openSettingsItem = new WinForms.ToolStripMenuItem("qtype settings... (Ctrl+Shift+O)", null, (_, _) => OpenSettingsRequested?.Invoke())
@@ -579,42 +581,6 @@ internal sealed class UnifiedTrayController : IDisposable
         _notifyIcon.Icon = _isPaused ? _pausedIcon : _modeIcons[_activeMode].Icon;
         string tip = $"qtype · {Program.ModeTitle(_activeMode)}" + (_isPaused ? " (Paused)" : " · Click for Settings");
         _notifyIcon.Text = tip.Length > 63 ? tip[..63] : tip;
-    }
-
-    private static (Icon Icon, IntPtr Handle) CreateBadgeIcon(string label, DrawingColor accent, bool paused)
-    {
-        using var bmp = new Bitmap(32, 32);
-        using var g = Graphics.FromImage(bmp);
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(DrawingColor.Transparent);
-
-        using var bgPath = CreateRoundedRect(new Rectangle(2, 2, 28, 28), 8);
-        using var bgBrush = new SolidBrush(paused ? DrawingColor.FromArgb(220, 44, 48, 56) : DrawingColor.FromArgb(245, 20, 22, 30));
-        g.FillPath(bgBrush, bgPath);
-
-        using var ringPen = new Pen(accent, 2.2f);
-        g.DrawPath(ringPen, bgPath);
-
-        using var font = new Font("Segoe UI", label.Length > 1 ? 10.5f : 13f, System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel);
-        using var txtBrush = new SolidBrush(paused ? DrawingColor.FromArgb(180, 190, 204) : DrawingColor.White);
-        var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        g.DrawString(label, font, txtBrush, new RectangleF(2, 3, 28, 27), sf);
-
-        IntPtr hIcon = bmp.GetHicon();
-        Icon icon = (Icon)Icon.FromHandle(hIcon).Clone();
-        return (icon, hIcon);
-    }
-
-    private static GraphicsPath CreateRoundedRect(Rectangle bounds, int radius)
-    {
-        int d = radius * 2;
-        var path = new GraphicsPath();
-        path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
-        path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
-        path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
-        path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
     }
 
     public void Dispose()
