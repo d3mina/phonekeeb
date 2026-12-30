@@ -33,7 +33,8 @@ public sealed record SuggestionSnapshot(
     double LatencyMs,
     bool IsTechnical,
     string EngineStatus,
-    bool HasPreviousWord)
+    bool HasPreviousWord,
+    bool ForceReveal = false)
 {
     public static SuggestionSnapshot Empty(string engineStatus) =>
         new("", [], SuggestionKind.None, 50, 50, 0.0, false, engineStatus, false);
@@ -51,6 +52,39 @@ public sealed record SuggestionSnapshot(
 
     public bool HasSuggestions => Items.Count > 0;
     public ScoredSuggestion? Top => Items.Count > 0 ? Items[0] : null;
+
+    // Single source of truth shared between WH_KEYBOARD_LL and all overlay windows:
+    // a chip only owns Tab when accepting it would actually change or insert new text
+    // (leaving Tab free for form navigation or indentation once a word is already typed identically).
+    public bool IsIndexActionable(int index)
+    {
+        if (IsTechnical || index < 0 || index >= Items.Count)
+            return false;
+        if (TopKind == SuggestionKind.Emoji)
+            return true;
+
+        var item = Items[index];
+        if (item.Verbatim)
+            return false;
+
+        if (!string.IsNullOrEmpty(Prefix))
+            return !string.Equals(item.Word, Prefix, StringComparison.Ordinal);
+
+        return ForceReveal || HasPreviousWord;
+    }
+
+    public bool HasAnyActionableSuggestion
+    {
+        get
+        {
+            for (int i = 0; i < Items.Count; i++)
+            {
+                if (IsIndexActionable(i))
+                    return true;
+            }
+            return false;
+        }
+    }
 }
 
 public sealed record AutoFixRecord(

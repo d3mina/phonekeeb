@@ -39,7 +39,10 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
     private readonly TextBlock _langText;
     private readonly Border _engineDot;
     private readonly TextBlock _metaText;
+    private readonly Border _snoozeBtn;
+    private readonly TextBlock _snoozeGlyph;
     private readonly UniformGrid _chipGrid;
+    private bool _appSuppressed;
 
     private bool _topAnchor;
     private bool _ghostWhenIdle = true;
@@ -176,10 +179,17 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
             VerticalAlignment = VerticalAlignment.Center,
         };
 
+        _snoozeBtn = BuildSnoozeCloseButton(
+            () => _palette,
+            () => _coordinator.SnoozeCurrentTargetApp(),
+            out _snoozeGlyph);
+        _snoozeBtn.Margin = new Thickness(8, 0, -2, 0);
+
         rightGroup.Children.Add(barHost);
         rightGroup.Children.Add(_langText);
         rightGroup.Children.Add(_engineDot);
         rightGroup.Children.Add(_metaText);
+        rightGroup.Children.Add(_snoozeBtn);
 
         Grid.SetColumn(leftGroup, 0);
         Grid.SetColumn(rightGroup, 1);
@@ -239,11 +249,39 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
     {
         _isModeActive = true;
         _lastProbe = probe ?? _lastProbe;
+        if (_appSuppressed)
+        {
+            HideOverlay();
+            VisibilityChanged?.Invoke(false);
+            return;
+        }
         if (!IsVisible) Show();
         UpdateLayout();
         if (!_customPosition)
             PositionAtDockAnchor(_lastProbe, _topAnchor, immediate: true);
         EnterIdleVisualState();
+    }
+
+    public void SetAppSuppressed(bool suppressed)
+    {
+        if (_appSuppressed == suppressed) return;
+        _appSuppressed = suppressed;
+        if (!_isModeActive) return;
+
+        if (suppressed)
+        {
+            _idleGhostTimer.Stop();
+            HideOverlay();
+            VisibilityChanged?.Invoke(false);
+        }
+        else
+        {
+            if (!IsVisible) Show();
+            UpdateLayout();
+            if (!_customPosition)
+                PositionAtDockAnchor(_lastProbe, _topAnchor, immediate: true);
+            EnterIdleVisualState();
+        }
     }
 
     public void DeactivateMode()
@@ -290,6 +328,7 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
         _csBar.Background = palette.DiacriticBrush;
         _langText.Foreground = palette.TextMutedBrush;
         _metaText.Foreground = palette.TextMutedBrush;
+        _snoozeGlyph.Foreground = palette.TextMutedBrush;
         _engineDot.Background = _coordinator.EngineStatus.Contains("475k") ? palette.OkBrush : palette.TypoBrush;
         RebuildGrid(_lastSnapshot);
     }
@@ -297,7 +336,7 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
     public void UpdateSnapshot(SuggestionSnapshot snapshot)
     {
         _lastSnapshot = snapshot;
-        if (!_isModeActive) return;
+        if (!_isModeActive || _appSuppressed) return;
 
         _enBar.Width = Math.Max(2, 44.0 * snapshot.EnPercent / 100.0);
         _csBar.Width = Math.Max(2, 44.0 - _enBar.Width);
@@ -340,7 +379,7 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
         UpdateKindPill(snapshot.TopKind);
         RebuildGrid(snapshot);
 
-        if (snapshot.HasSuggestions && (isEmoji || !string.IsNullOrEmpty(snapshot.Prefix) || snapshot.HasPreviousWord))
+        if (snapshot.HasAnyActionableSuggestion && (isEmoji || snapshot.ForceReveal || !string.IsNullOrEmpty(snapshot.Prefix) || snapshot.HasPreviousWord))
         {
             WakeDock();
             VisibilityChanged?.Invoke(true);
@@ -471,6 +510,8 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
             var item = snapshot.Items[i];
             int idx = i;
             bool isTop = i == 0;
+            bool isActionable = snapshot.IsIndexActionable(i);
+            bool isTopActive = isTop && isActionable;
             bool isFlashed = i == _flashedIndex;
 
             MediaColor accent = snapshot.TopKind switch
@@ -488,8 +529,8 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
 
             var normalBg = isFlashed
                 ? new SolidColorBrush(MediaColor.FromArgb(0x45, _palette.OkColor.R, _palette.OkColor.G, _palette.OkColor.B))
-                : (isTop ? new SolidColorBrush(tint) : _palette.ElevatedBrush);
-            var normalBorder = isTop
+                : (isTopActive ? new SolidColorBrush(tint) : _palette.ElevatedBrush);
+            var normalBorder = isTopActive
                 ? new SolidColorBrush(MediaColor.FromArgb(0x70, accent.R, accent.G, accent.B))
                 : MediaBrushes.Transparent;
 
@@ -516,7 +557,7 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
             var kbdBadge = new Border
             {
                 CornerRadius = new CornerRadius(4),
-                Background = isTop
+                Background = isTopActive
                     ? new SolidColorBrush(MediaColor.FromArgb(0x22, accent.R, accent.G, accent.B))
                     : _palette.KeyBadgeBgBrush,
                 Padding = new Thickness(4, 1, 4, 1),
@@ -525,12 +566,12 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
             };
             kbdBadge.Child = new TextBlock
             {
-                Text = i == 0 ? "Tab" : $"Alt+{i + 1}",
+                Text = isTop ? (isActionable ? "Tab" : "✓") : $"Alt+{i + 1}",
                 FontSize = 9.5,
                 FontWeight = FontWeights.SemiBold,
                 FontFamily = new MediaFontFamily("Consolas, Cascadia Mono, Segoe UI"),
-                Foreground = isTop ? new SolidColorBrush(accent) : _palette.TextMutedBrush,
-                Opacity = isTop ? 0.98 : 0.78,
+                Foreground = isTopActive ? new SolidColorBrush(accent) : _palette.TextMutedBrush,
+                Opacity = isTopActive ? 0.98 : 0.78,
             };
 
             UIElement wordVisual = isEmoji
@@ -539,9 +580,9 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
                 {
                     Text = item.Word,
                     FontSize = 13,
-                    FontWeight = isTop ? FontWeights.SemiBold : FontWeights.Normal,
+                    FontWeight = isTopActive ? FontWeights.SemiBold : FontWeights.Normal,
                     FontStyle = item.Verbatim ? FontStyles.Italic : FontStyles.Normal,
-                    Foreground = item.Verbatim ? _palette.TextMutedBrush : (isTop ? _palette.TextStrongBrush : _palette.TextBrush),
+                    Foreground = (item.Verbatim || !isActionable) ? _palette.TextMutedBrush : (isTopActive ? _palette.TextStrongBrush : _palette.TextBrush),
                     VerticalAlignment = VerticalAlignment.Center,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                 };
@@ -601,6 +642,7 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
 
     private void OnHeaderMouseDown(object sender, MouseButtonEventArgs e)
     {
+        if (_snoozeBtn.IsMouseOver) return;
         _isDragging = true;
         _dragStartScreen = PointToScreen(e.GetPosition(this));
         _dragStartLeft = Left;

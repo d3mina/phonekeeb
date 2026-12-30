@@ -25,9 +25,12 @@ Requires the `.NET 11` Windows Desktop Runtime (`x64`).
   4. **Peripheral Caret Pulse & Soft Headphone Tick:** Click-through 440 ms amber caret glow and/or synthesized 24 ms tactile headphone micro-click when spacing past an unknown word.
 - **Smart auto-space snap-back (ON by default):** Accepting a suggestion inserts a trailing space. Typing `, . ; ! ?` moves the punctuation before the space (`"first "` + `,` -> `"first, "`), keeps chaining `Tab` spaced cleanly (`"first, second "`), snaps repeated punctuation (`...`, `?!`), and swallows a reflexive `Space` so you never get double spaces.
 - `Esc`: Dismiss the current popup.
+- `Esc, Esc` (quick double `Esc`) or clicking **`×`** on any popup: Temporarily snooze `qtype` in the current app for 30 minutes (or until that app closes).
+- `Alt+Space`: Summon / wake the overlay right at your cursor (un-snoozes the current app if snoozed, syncs text before the caret, and swallows the Windows titlebar system menu).
+- `Alt+Q`: Reset typing context (empties the inner buffer, clears pending lookback/draft state, and starts fresh from your next keystroke; strictly excludes `Ctrl` so Czech `AltGr+Q` `\` stays intact).
 - `Ctrl+Shift+M`: Cycle through the four display modes live.
 - `Ctrl+Shift+Space`: Pause or resume globally.
-- **Tray icon (left-click for Settings, right-click for quick menu):** Also includes a 1-click **"Pause in `<last active app>`"** toggle. Settings persist in `%LocalAppData%\qtype\settings.json`.
+- **Tray icon (left-click for Settings, right-click for quick menu):** Includes 1-click **"Snooze in `<last active app>`"** and **"Pause permanently in `<last active app>`"** toggles. Settings and customizable `"Shortcuts"` persist in `%LocalAppData%\qtype\settings.json`.
 
 ## Shared Data & Optional Personal Models
 

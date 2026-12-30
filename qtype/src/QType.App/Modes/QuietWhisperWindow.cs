@@ -172,6 +172,9 @@ internal sealed class QuietWhisperWindow : OverlayWindowBase, IPrototypeWindow
         if (snapshot.TopKind == SuggestionKind.Emoji && snapshot.HasSuggestions)
             return true;
 
+        if (snapshot.ForceReveal && snapshot.IsIndexActionable(0))
+            return true;
+
         if (!snapshot.HasSuggestions || snapshot.IsTechnical || snapshot.Prefix.Length < 2)
             return false;
 
@@ -207,6 +210,7 @@ internal sealed class QuietWhisperWindow : OverlayWindowBase, IPrototypeWindow
         {
             SuggestionKind.Typo => (_palette.TypoColor, _palette.TypoBorderColor, "TYPO"),
             SuggestionKind.Diacritic => (_palette.DiacriticColor, _palette.DiacriticBorderColor, "DIACRITICS"),
+            SuggestionKind.NextWord => (_palette.AccentColor, _palette.AccentBorderColor, "SUGGEST"),
             _ => (_palette.CompletionColor, _palette.AccentBorderColor, "COMPLETE"),
         };
 
@@ -237,7 +241,7 @@ internal sealed class QuietWhisperWindow : OverlayWindowBase, IPrototypeWindow
         };
         mainRow.Children.Add(tagPill);
 
-        if (snapshot.TopKind == SuggestionKind.Completion)
+        if (snapshot.TopKind == SuggestionKind.Completion || snapshot.Prefix.Length == 0 || snapshot.TopKind == SuggestionKind.Exact)
         {
             var tb = new TextBlock
             {
@@ -308,7 +312,17 @@ internal sealed class QuietWhisperWindow : OverlayWindowBase, IPrototypeWindow
             e.Handled = true;
             _coordinator.AcceptSuggestion(0, releaseAltFirst: false);
         };
-        _bodyStack.Children.Add(mainRow);
+
+        var topLineGrid = new Grid();
+        topLineGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        topLineGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var snoozeBtn = BuildSnoozeCloseButton(() => _palette, () => _coordinator.SnoozeCurrentTargetApp(), out _);
+        snoozeBtn.Margin = new Thickness(7, 0, -4, 0);
+        Grid.SetColumn(mainRow, 0);
+        Grid.SetColumn(snoozeBtn, 1);
+        topLineGrid.Children.Add(mainRow);
+        topLineGrid.Children.Add(snoozeBtn);
+        _bodyStack.Children.Add(topLineGrid);
 
         if (snapshot.TopKind == SuggestionKind.Typo && snapshot.Items.Count > 1)
         {
@@ -462,6 +476,9 @@ internal sealed class QuietWhisperWindow : OverlayWindowBase, IPrototypeWindow
             row.Children.Add(chip);
         }
 
+        var emojiSnooze = BuildSnoozeCloseButton(() => _palette, () => _coordinator.SnoozeCurrentTargetApp(), out _);
+        emojiSnooze.Margin = new Thickness(5, 0, -4, 0);
+        row.Children.Add(emojiSnooze);
         _bodyStack.Children.Add(row);
     }
 

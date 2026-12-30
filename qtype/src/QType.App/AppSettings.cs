@@ -41,6 +41,9 @@ public sealed class AppSettings
     // Null before first initialization so older settings.json files inherit the default quick emojis.
     public List<string>? QuickEmojis { get; set; }
 
+    // Central configurable keyboard shortcuts and snooze timing persisted in settings.json.
+    public ShortcutConfig? Shortcuts { get; set; }
+
     public static IReadOnlyList<string> DefaultQuickEmojis { get; } =
     [
         "😁",
@@ -149,6 +152,9 @@ public sealed class AppSettings
             }
             QuickEmojis = cleaned.Count > 0 ? cleaned : [.. DefaultQuickEmojis];
         }
+
+        Shortcuts ??= new ShortcutConfig();
+        Shortcuts.Normalize();
     }
 
     public static List<string> ParseQuickEmojis(string? raw)

@@ -53,6 +53,7 @@ public static class Program
                 draftReviewRef?.ContainsPhysicalScreenPoint(x, y) == true);
 
         coordinator.SetExcludedProcesses(settings.ExcludedProcesses!);
+        coordinator.SetShortcuts(settings.Shortcuts!);
         coordinator.SetQuickEmojis(settings.QuickEmojis!);
         TwemojiRenderer.Prewarm(settings.QuickEmojis!);
         coordinator.SetProtoLookbackWhisper(settings.ProtoLookbackWhisper);
@@ -123,7 +124,10 @@ public static class Program
             coordinator.ConfigureMode(ModeLimit(nextMode), nextMode == OverlayMode.PopupList);
 
             if (activeWindow is BottomDockWindow newDock)
+            {
+                newDock.SetAppSuppressed(coordinator.IsCurrentAppExcluded || coordinator.IsCurrentAppSnoozed);
                 newDock.ActivateMode(coordinator.LatestCaret);
+            }
 
             SyncAllSettingViews();
 
@@ -243,6 +247,8 @@ public static class Program
         coordinator.LookbackChanged += state => lookbackWindow.UpdateLookback(state);
         coordinator.DraftReviewChanged += state => draftReviewWindow.UpdateDraftState(state);
         coordinator.UnknownWordCommitted += _ => caretPulseWindow.TriggerPulse(coordinator.LatestCaret);
+        coordinator.ActiveTargetSuppressedChanged += suppressed => dockWindow.SetAppSuppressed(suppressed);
+        coordinator.SnoozeStateChanged += SyncAllSettingViews;
         coordinator.FeedbackToastRequested += toast =>
         {
             // QuietWhisper already shows its own auto-fix toast when active; LookbackWhisperWindow
@@ -340,7 +346,7 @@ public static class Program
             var accent = ModeAccent(settings.Mode);
             OverlayWindowBase.ShowLaunchToast(
                 $"qtype · {ModeTitle(settings.Mode)}",
-                "Ctrl+Shift+O Settings · Alt+M emojis · Ctrl+Shift+K scan draft · Alt+Bksp lookback",
+                "Ctrl+Shift+O Settings · Esc,Esc or × snooze · Alt+Space summon · Alt+Q reset context",
                 palette,
                 MediaColor.FromRgb(accent.R, accent.G, accent.B));
         };
@@ -413,6 +419,7 @@ internal sealed class UnifiedTrayController : IDisposable
     private readonly WinForms.ContextMenuStrip _menu;
     private readonly WinForms.ToolStripMenuItem _statusItem;
     private readonly WinForms.ToolStripMenuItem _pauseItem;
+    private readonly WinForms.ToolStripMenuItem _snoozeAppItem;
     private readonly WinForms.ToolStripMenuItem _lastAppItem;
     private readonly WinForms.ToolStripMenuItem _smartSpaceItem;
     private readonly WinForms.ToolStripMenuItem _autoFixItem;
@@ -538,10 +545,28 @@ internal sealed class UnifiedTrayController : IDisposable
 
         _menu.Items.Add(new WinForms.ToolStripSeparator());
 
-        _pauseItem = new WinForms.ToolStripMenuItem("Pause globally (Ctrl+Shift+Space)", null, (_, _) => coordinator.TogglePaused());
+        _pauseItem = new WinForms.ToolStripMenuItem($"Pause globally ({settings.Shortcuts!.ToggleGlobalPause})", null, (_, _) => coordinator.TogglePaused());
         _menu.Items.Add(_pauseItem);
 
-        _lastAppItem = new WinForms.ToolStripMenuItem("Pause in last active app", null, (_, _) => ToggleLastAppExcludedRequested?.Invoke())
+        var summonItem = new WinForms.ToolStripMenuItem(
+            $"Summon / wake overlay ({settings.Shortcuts.SummonOverlay})",
+            null,
+            (_, _) => coordinator.SummonOverlayNow());
+        _menu.Items.Add(summonItem);
+
+        var resetCtxItem = new WinForms.ToolStripMenuItem(
+            $"Reset typing context ({settings.Shortcuts.ResetContext})",
+            null,
+            (_, _) => coordinator.ResetContextNow());
+        _menu.Items.Add(resetCtxItem);
+
+        _snoozeAppItem = new WinForms.ToolStripMenuItem("Snooze in last active app (Esc, Esc)", null, (_, _) => ToggleLastAppSnooze())
+        {
+            Enabled = false,
+        };
+        _menu.Items.Add(_snoozeAppItem);
+
+        _lastAppItem = new WinForms.ToolStripMenuItem("Pause permanently in last active app", null, (_, _) => ToggleLastAppExcludedRequested?.Invoke())
         {
             Enabled = false,
         };
@@ -661,6 +686,7 @@ internal sealed class UnifiedTrayController : IDisposable
             UpdateTrayIconAndTip();
         };
         coordinator.TargetAppStatusChanged += (proc, isExcluded) => RefreshLastAppItem(proc, isExcluded);
+        coordinator.SnoozeStateChanged += () => RefreshLastAppItem(coordinator.LastTargetProcess, coordinator.IsProcessExcluded(coordinator.LastTargetProcess));
 
         SyncAll(settings);
     }
@@ -720,21 +746,43 @@ internal sealed class UnifiedTrayController : IDisposable
         }
     }
 
+    private void ToggleLastAppSnooze()
+    {
+        string proc = _coordinator.LastTargetProcess;
+        if (string.IsNullOrEmpty(proc)) return;
+        if (_coordinator.IsProcessSnoozed(proc, out _))
+            _coordinator.WakeSnoozedApp(proc);
+        else
+            _coordinator.SnoozeCurrentTargetApp();
+    }
+
     private void RefreshLastAppItem(string proc, bool isExcluded)
     {
         if (string.IsNullOrEmpty(proc))
         {
-            _lastAppItem.Text = "Pause in active app (none detected yet)";
+            _snoozeAppItem.Text = "Snooze in active app (none detected yet)";
+            _snoozeAppItem.Enabled = false;
+            _snoozeAppItem.Checked = false;
+            _lastAppItem.Text = "Pause permanently in active app (none detected yet)";
             _lastAppItem.Enabled = false;
             _lastAppItem.Checked = false;
             return;
         }
 
+        bool isSnoozed = _coordinator.IsProcessSnoozed(proc, out var rem);
+        int minsLeft = Math.Max(1, (int)Math.Ceiling(rem.TotalMinutes));
+
+        _snoozeAppItem.Enabled = !isExcluded;
+        _snoozeAppItem.Checked = isSnoozed;
+        _snoozeAppItem.Text = isSnoozed
+            ? $"Snoozed in \"{proc}\" ({minsLeft}m left · click or {_settings.Shortcuts!.SummonOverlay} to wake)"
+            : $"Snooze in \"{proc}\" ({_settings.Shortcuts!.SnoozeDurationMinutes}m · Esc, Esc or ×)";
+
         _lastAppItem.Enabled = true;
         _lastAppItem.Checked = isExcluded;
         _lastAppItem.Text = isExcluded
-            ? $"Paused in \"{proc}\" (click to re-enable)"
-            : $"Pause in \"{proc}\"";
+            ? $"Paused permanently in \"{proc}\" (click to re-enable)"
+            : $"Pause permanently in \"{proc}\"";
     }
 
     private void UpdateTrayIconAndTip()

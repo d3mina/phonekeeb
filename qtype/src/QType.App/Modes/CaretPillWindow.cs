@@ -26,6 +26,8 @@ internal sealed class CaretPillWindow : OverlayWindowBase, IPrototypeWindow
     private readonly StackPanel _chipsPanel;
     private readonly Border _langDivider;
     private readonly TextBlock _langTag;
+    private readonly Border _snoozeBtn;
+    private readonly TextBlock _snoozeGlyph;
     private readonly DispatcherTimer _pulseResetTimer;
 
     public event Action<bool>? VisibilityChanged;
@@ -80,10 +82,17 @@ internal sealed class CaretPillWindow : OverlayWindowBase, IPrototypeWindow
             FontFamily = new MediaFontFamily("Consolas, Cascadia Mono, Segoe UI"),
         };
 
+        _snoozeBtn = BuildSnoozeCloseButton(
+            () => _palette,
+            () => _coordinator.SnoozeCurrentTargetApp(),
+            out _snoozeGlyph);
+        _snoozeBtn.Margin = new Thickness(5, 0, -3, 0);
+
         contentRow.Children.Add(_statusDot);
         contentRow.Children.Add(_chipsPanel);
         contentRow.Children.Add(_langDivider);
         contentRow.Children.Add(_langTag);
+        contentRow.Children.Add(_snoozeBtn);
 
         Content = BuildFrostedCardShell(
             contentRow,
@@ -113,6 +122,7 @@ internal sealed class CaretPillWindow : OverlayWindowBase, IPrototypeWindow
         _specularLine.Background = palette.SpecularTopBrush;
         _langDivider.Background = palette.DividerBrush;
         _langTag.Foreground = palette.TextMutedBrush;
+        _snoozeGlyph.Foreground = palette.TextMutedBrush;
         UpdateChromeAccent(_lastSnapshot.TopKind);
         RebuildChips(_lastSnapshot);
     }
@@ -122,8 +132,8 @@ internal sealed class CaretPillWindow : OverlayWindowBase, IPrototypeWindow
         _lastSnapshot = snapshot;
 
         bool isEmoji = snapshot.TopKind == SuggestionKind.Emoji;
-        bool shouldShow = snapshot.HasSuggestions && !snapshot.IsTechnical &&
-            (isEmoji || !string.IsNullOrEmpty(snapshot.Prefix) || snapshot.HasPreviousWord);
+        bool shouldShow = snapshot.HasAnyActionableSuggestion && !snapshot.IsTechnical &&
+            (isEmoji || snapshot.ForceReveal || !string.IsNullOrEmpty(snapshot.Prefix) || snapshot.HasPreviousWord);
 
         if (!shouldShow)
         {
@@ -214,6 +224,8 @@ internal sealed class CaretPillWindow : OverlayWindowBase, IPrototypeWindow
             var item = snapshot.Items[i];
             int idx = i;
             bool isTop = i == 0;
+            bool isActionable = snapshot.IsIndexActionable(i);
+            bool isTopActive = isTop && isActionable;
 
             MediaColor topTint = snapshot.TopKind switch
             {
@@ -234,8 +246,8 @@ internal sealed class CaretPillWindow : OverlayWindowBase, IPrototypeWindow
                 _ => _palette.AccentColor,
             };
 
-            var normalBg = isTop ? new SolidColorBrush(topTint) : MediaBrushes.Transparent;
-            var normalBorder = isTop ? new SolidColorBrush(topBorder) : MediaBrushes.Transparent;
+            var normalBg = isTopActive ? new SolidColorBrush(topTint) : MediaBrushes.Transparent;
+            var normalBorder = isTopActive ? new SolidColorBrush(topBorder) : MediaBrushes.Transparent;
 
             var chip = new Border
             {
@@ -254,11 +266,13 @@ internal sealed class CaretPillWindow : OverlayWindowBase, IPrototypeWindow
                 VerticalAlignment = VerticalAlignment.Center,
             };
 
-            string keyText = i == 0 ? "Tab" : $"Alt+{i + 1}";
+            // Never display "Tab" when chip #0 is already identical to the typed prefix;
+            // show a quiet "✓" instead so the badge always matches actual Tab interception.
+            string keyText = isTop ? (isActionable ? "Tab" : "✓") : $"Alt+{i + 1}";
             var keyBadge = new Border
             {
                 CornerRadius = new CornerRadius(4),
-                Background = isTop
+                Background = isTopActive
                     ? new SolidColorBrush(MediaColor.FromArgb(0x24, topKeyColor.R, topKeyColor.G, topKeyColor.B))
                     : _palette.KeyBadgeBgBrush,
                 Padding = new Thickness(4, 1, 4, 1),
@@ -270,9 +284,9 @@ internal sealed class CaretPillWindow : OverlayWindowBase, IPrototypeWindow
                 Text = keyText,
                 FontSize = 9.5,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = isTop ? new SolidColorBrush(topKeyColor) : _palette.TextMutedBrush,
+                Foreground = isTopActive ? new SolidColorBrush(topKeyColor) : _palette.TextMutedBrush,
                 FontFamily = new MediaFontFamily("Consolas, Cascadia Mono, Segoe UI"),
-                Opacity = isTop ? 0.98 : 0.80,
+                Opacity = isTopActive ? 0.98 : 0.75,
             };
 
             UIElement contentVisual = isEmoji
@@ -281,11 +295,11 @@ internal sealed class CaretPillWindow : OverlayWindowBase, IPrototypeWindow
                 {
                     Text = item.Word,
                     FontSize = 13.5,
-                    FontWeight = isTop ? FontWeights.SemiBold : FontWeights.Normal,
+                    FontWeight = isTopActive ? FontWeights.SemiBold : FontWeights.Normal,
                     FontStyle = item.Verbatim ? FontStyles.Italic : FontStyles.Normal,
-                    Foreground = item.Verbatim
+                    Foreground = (item.Verbatim || !isActionable)
                         ? _palette.TextMutedBrush
-                        : (isTop ? _palette.TextStrongBrush : _palette.TextBrush),
+                        : (isTopActive ? _palette.TextStrongBrush : _palette.TextBrush),
                     VerticalAlignment = VerticalAlignment.Center,
                     MaxWidth = 155,
                     TextTrimming = TextTrimming.CharacterEllipsis,
