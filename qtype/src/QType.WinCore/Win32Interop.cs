@@ -472,43 +472,104 @@ public static class Win32Interop
         }
     }
 
-    // Sends unassigned VK 0xE8 while Alt is held so releasing Alt after a swallowed
-    // Alt+<key> shortcut (like Alt+M) never focuses the foreground app's menu bar.
-    public static void MaskAltMenuActivation()
+    // Sends unassigned VK 0xE8 so releasing Alt after a swallowed Alt+<key> shortcut never
+    // activates the foreground window's menu bar. Pass releaseAlt: true for one-shot chords
+    // (like Alt+L or chunked replacements) and false when keeping Alt held for rapid repeat
+    // (like Alt+M followed by holding Alt and tapping 1..8).
+    public static void MaskAltMenuActivation(bool releaseAlt = false)
     {
-        const ushort VK_MENU_MASK = 0xE8;
-        var inputs = new INPUT[]
+        var inputs = new List<INPUT>(6);
+        void AddVk(ushort vk, bool keyUp)
         {
-            new()
+            inputs.Add(new INPUT
             {
                 type = INPUT_KEYBOARD,
                 U = new InputUnion
                 {
                     ki = new KEYBDINPUT
                     {
-                        wVk = VK_MENU_MASK,
+                        wVk = vk,
                         wScan = 0,
-                        dwFlags = 0,
+                        dwFlags = keyUp ? KEYEVENTF_KEYUP : 0,
                         dwExtraInfo = InjectedTag,
                     },
                 },
-            },
-            new()
+            });
+        }
+
+        const ushort VK_MENU_MASK = 0xE8;
+        AddVk(VK_MENU_MASK, keyUp: false);
+        AddVk(VK_MENU_MASK, keyUp: true);
+        if (releaseAlt)
+        {
+            if (IsKeyDown(VK_LMENU)) AddVk(VK_LMENU, keyUp: true);
+            if (IsKeyDown(VK_RMENU)) AddVk(VK_RMENU, keyUp: true);
+            if (IsKeyDown(VK_MENU)) AddVk(VK_MENU, keyUp: true);
+        }
+
+        var arr = inputs.ToArray();
+        _ = SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
+    }
+
+    // Injects an Enter press tagged with InjectedTag so Send Guard's second Enter
+    // passes straight through to the chat application without re-triggering the hook.
+    public static void SendReturnKey()
+    {
+        var arr = new INPUT[2];
+        arr[0] = new INPUT
+        {
+            type = INPUT_KEYBOARD,
+            U = new InputUnion
             {
-                type = INPUT_KEYBOARD,
-                U = new InputUnion
-                {
-                    ki = new KEYBDINPUT
-                    {
-                        wVk = VK_MENU_MASK,
-                        wScan = 0,
-                        dwFlags = KEYEVENTF_KEYUP,
-                        dwExtraInfo = InjectedTag,
-                    },
-                },
+                ki = new KEYBDINPUT { wVk = VK_RETURN, dwFlags = 0, dwExtraInfo = InjectedTag },
             },
         };
-        _ = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+        arr[1] = new INPUT
+        {
+            type = INPUT_KEYBOARD,
+            U = new InputUnion
+            {
+                ki = new KEYBDINPUT { wVk = VK_RETURN, dwFlags = KEYEVENTF_KEYUP, dwExtraInfo = InjectedTag },
+            },
+        };
+        _ = SendInput(2, arr, Marshal.SizeOf<INPUT>());
+    }
+
+    // Paces larger multi-word or whole-paragraph replacements in 50-key batches so
+    // Chromium/Electron chat apps (Signal, Discord) never drop events on 200+ char rewrites,
+    // without touching or polluting the user's clipboard.
+    public static void SendChunkedTextReplacement(int backspaces, string text, bool releaseAltFirst)
+    {
+        if (backspaces <= 65 && text.Length <= 85)
+        {
+            SendTextReplacement(backspaces, text, releaseAltFirst);
+            return;
+        }
+
+        if (releaseAltFirst)
+            MaskAltMenuActivation(releaseAlt: true);
+
+        const int chunkSize = 50;
+        int remBack = backspaces;
+        while (remBack > 0)
+        {
+            int step = Math.Min(chunkSize, remBack);
+            SendTextReplacement(step, "", releaseAltFirst: false);
+            remBack -= step;
+            if (remBack > 0) Thread.Sleep(3);
+        }
+
+        int pos = 0;
+        while (pos < text.Length)
+        {
+            int len = Math.Min(chunkSize, text.Length - pos);
+            // Keep UTF-16 surrogate pairs together across chunk boundaries.
+            if (pos + len < text.Length && char.IsHighSurrogate(text[pos + len - 1]))
+                len++;
+            SendTextReplacement(0, text.Substring(pos, len), releaseAltFirst: false);
+            pos += len;
+            if (pos < text.Length) Thread.Sleep(3);
+        }
     }
 }
 

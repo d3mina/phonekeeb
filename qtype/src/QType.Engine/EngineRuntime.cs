@@ -7,6 +7,7 @@ public sealed class EngineRuntime
     private readonly Func<string, byte[]> _readAsset;
     private readonly object _predictLock = new();
     private volatile PredictorEngine _engine;
+    private volatile PersonalOverrides _overrides;
     private volatile string _status = "Core 6k · loading 475k + LM...";
 
     public string Status => _status;
@@ -18,6 +19,7 @@ public sealed class EngineRuntime
     public EngineRuntime(Func<string, byte[]> readAsset, bool loadFullSynchronously = false)
     {
         _readAsset = readAsset;
+        _overrides = PersonalOverrides.LoadFromSearchDirs(GetPersonalSearchDirs(), GetPersonalOverridesSavePath());
         if (loadFullSynchronously)
         {
             var full = BuildFullEngine();
@@ -68,9 +70,11 @@ public sealed class EngineRuntime
         {
             try
             {
+                var ov = PersonalOverrides.LoadFromSearchDirs(GetPersonalSearchDirs(), GetPersonalOverridesSavePath());
                 var full = BuildFullEngine();
                 lock (_predictLock)
                 {
+                    _overrides = ov;
                     _engine = full.Engine;
                     HasPersonalModel = full.HasPersonal;
                     HasPersonalLm = full.HasPersonalLm;
@@ -139,6 +143,83 @@ public sealed class EngineRuntime
         {
             return TextSession.ShouldAutoFixOnSpace(snap, _engine, out fix);
         }
+    }
+
+    public FinishedWordInspection InspectFinishedWord(string word, PredictionContext context, bool isTechnicalContext = false)
+    {
+        lock (_predictLock)
+        {
+            return TypoInspector.InspectFinishedWord(word, context, _engine, _overrides, isTechnicalContext);
+        }
+    }
+
+    public IReadOnlyList<DraftTypoIssue> ScanDraft(string draftText, bool includeTrailingPartialWord = true)
+    {
+        lock (_predictLock)
+        {
+            return TypoInspector.ScanDraft(draftText, _engine, _overrides, includeTrailingPartialWord);
+        }
+    }
+
+    public PersonalOverridesSnapshot GetPersonalOverridesSnapshot()
+    {
+        lock (_predictLock)
+        {
+            return _overrides.GetSnapshot();
+        }
+    }
+
+    public bool LearnPersonalWord(string word)
+    {
+        bool changed;
+        lock (_predictLock)
+        {
+            changed = _overrides.AddUserWord(word);
+            if (changed) _overrides.SaveTo(GetPersonalOverridesSavePath());
+        }
+        return changed;
+    }
+
+    public bool RemoveLearnedPersonalWord(string word)
+    {
+        bool changed;
+        lock (_predictLock)
+        {
+            changed = _overrides.RemoveUserWord(word);
+            if (changed) _overrides.SaveTo(GetPersonalOverridesSavePath());
+        }
+        return changed;
+    }
+
+    public bool AddPersonalTypoRule(string typo, string target)
+    {
+        bool changed;
+        lock (_predictLock)
+        {
+            changed = _overrides.AddUserTypoRule(typo, target);
+            if (changed) _overrides.SaveTo(GetPersonalOverridesSavePath());
+        }
+        return changed;
+    }
+
+    public bool RemovePersonalTypoRule(string typo)
+    {
+        bool changed;
+        lock (_predictLock)
+        {
+            changed = _overrides.RemoveUserTypoRule(typo);
+            if (changed) _overrides.SaveTo(GetPersonalOverridesSavePath());
+        }
+        return changed;
+    }
+
+    public static string GetPersonalOverridesSavePath()
+    {
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string dir = !string.IsNullOrEmpty(localAppData)
+            ? Path.Combine(localAppData, "qtype")
+            : AppContext.BaseDirectory;
+        return Path.Combine(dir, "personal-overrides.json");
     }
 
     public void ResetNeuralCaches()

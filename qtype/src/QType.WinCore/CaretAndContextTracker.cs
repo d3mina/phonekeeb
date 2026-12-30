@@ -67,6 +67,41 @@ public sealed class CaretAndContextTracker : IDisposable
         _wake.Set();
     }
 
+    // Best-effort read of up to maxChars before the focused caret for manual Ctrl+Shift+K
+    // draft checks when TextSession's live buffer is empty (e.g. after clicking into existing text).
+    public static string? TryReadFocusedDraftBeforeCaret(int maxChars = 600)
+    {
+        try
+        {
+            IntPtr fg = Win32Interop.GetForegroundWindow();
+            string proc = Win32Interop.GetForegroundProcessName(fg);
+            if (SensitiveProcesses.Contains(proc)) return null;
+
+            var focused = AutomationElement.FocusedElement;
+            if (focused is null) return null;
+            if (focused.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty, true) is bool pwd && pwd)
+                return null;
+
+            if (focused.TryGetCurrentPattern(TextPattern.Pattern, out object? patObj) && patObj is TextPattern tp)
+            {
+                var ranges = tp.GetSelection();
+                if (ranges is { Length: > 0 })
+                {
+                    var ctxRange = ranges[0].Clone();
+                    ctxRange.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -maxChars);
+                    string raw = ctxRange.GetText(maxChars + 32);
+                    if (!string.IsNullOrEmpty(raw))
+                        return raw.Replace("\r\n", "\n").Replace('\r', '\n');
+                }
+            }
+        }
+        catch
+        {
+            // UIA draft read is best-effort.
+        }
+        return null;
+    }
+
     private void WorkerLoop()
     {
         while (!_disposed)

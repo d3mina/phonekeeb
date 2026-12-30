@@ -8,7 +8,6 @@ using MediaBrush = System.Windows.Media.Brush;
 using MediaBrushes = System.Windows.Media.Brushes;
 using MediaColor = System.Windows.Media.Color;
 using MediaFontFamily = System.Windows.Media.FontFamily;
-using WpfButton = System.Windows.Controls.Button;
 using WpfCursors = System.Windows.Input.Cursors;
 using WpfHorizontalAlignment = System.Windows.HorizontalAlignment;
 using WpfKey = System.Windows.Input.Key;
@@ -19,6 +18,11 @@ namespace QType.App;
 
 internal sealed class SettingsWindow : Window
 {
+    private const string SignalSampleParagraph =
+        "Nechal jsem gemini ať se koukne na tvůj droneboard a navrhne čím se můžeme insiporovat pro moji klávesnici. " +
+        "Vzešlo z toho pár vylepšení v tom suggestion enginu, včetně toho že jsem si vyexportoval svoje chaty ze Signalu, " +
+        "Discordu a konverzace z Clauda a chatgpd a natrénoval vlastní malý model na predikci mých slov";
+
     private readonly AppSettings _settings;
     private readonly TypingCoordinator _coordinator;
     private ThemePalette _palette;
@@ -48,8 +52,39 @@ internal sealed class SettingsWindow : Window
     private readonly Border _playgroundWrap;
     private readonly WpfTextBox _playgroundBox;
     private readonly TextBlock _playgroundHint;
+    private readonly Border _samplePlaygroundBtn;
+    private readonly TextBlock _samplePlaygroundText;
+    private readonly Border _scanPlaygroundBtn;
+    private readonly TextBlock _scanPlaygroundText;
     private readonly Border _clearPlaygroundBtn;
     private readonly TextBlock _clearPlaygroundText;
+
+    // Prototype Lab controls
+    private readonly Border _presetAllOnBtn;
+    private readonly TextBlock _presetAllOnText;
+    private readonly Border _presetDefaultBtn;
+    private readonly TextBlock _presetDefaultText;
+    private readonly Border _presetAllOffBtn;
+    private readonly TextBlock _presetAllOffText;
+    private readonly Border _previewTickBtn;
+    private readonly TextBlock _previewTickText;
+
+    private readonly ToggleRow _protoLookbackToggle;
+    private readonly ToggleRow _protoTwoTierToggle;
+    private readonly ToggleRow _protoDraftToggle;
+    private readonly ToggleRow _protoIdleDraftToggle;
+    private readonly ToggleRow _protoSendGuardToggle;
+    private readonly ToggleRow _protoSendGuardAllToggle;
+    private readonly ToggleRow _protoPulseToggle;
+    private readonly ToggleRow _protoTickToggle;
+
+    // Personal overrides controls
+    private readonly TextBlock _personalSummaryLabel;
+    private readonly Border _addPersonalWrap;
+    private readonly WpfTextBox _addPersonalBox;
+    private readonly Border _addPersonalBtn;
+    private readonly TextBlock _addPersonalBtnText;
+    private readonly WrapPanel _personalChipsPanel;
 
     // Segmented controls
     private readonly Dictionary<ThemePreference, (Border Btn, TextBlock Label)> _themeBtns = [];
@@ -106,6 +141,7 @@ internal sealed class SettingsWindow : Window
     public event Action<bool>? DockGhostRequested;
     public event Action? DockResetRequested;
     public event Action<bool>? WhisperCompletionsRequested;
+    public event Action? PrototypesChanged;
     public event Action? ExcludedAppsChanged;
     public event Action? QuickEmojisChanged;
     public event Action? OpenDataFolderRequested;
@@ -118,11 +154,11 @@ internal sealed class SettingsWindow : Window
         _coordinator = coordinator;
         _palette = palette;
 
-        Title = "qtype settings";
-        Width = 660;
-        Height = 700;
-        MinWidth = 560;
-        MinHeight = 540;
+        Title = "qtype settings & typo lab";
+        Width = 700;
+        Height = 780;
+        MinWidth = 580;
+        MinHeight = 560;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         UseLayoutRounding = true;
         SnapsToDevicePixels = true;
@@ -144,9 +180,12 @@ internal sealed class SettingsWindow : Window
             if (!_allowRealClose)
             {
                 e.Cancel = true;
+                _coordinator.SetPlaygroundFocused(false);
                 Hide();
             }
         };
+
+        Deactivated += (_, _) => _coordinator.SetPlaygroundFocused(false);
 
         _rootGrid = new Grid();
         _rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -252,7 +291,7 @@ internal sealed class SettingsWindow : Window
         // -- Section A: Display Style + Test Playground --
         var modeSection = MakeSectionCard(new Thickness(0, 0, 0, 10), new Thickness(16, 14, 16, 14));
         var modeStack = new StackPanel();
-        modeStack.Children.Add(MakeSectionHeader("Display Style", "Switch anytime here, from the tray icon, or with Ctrl+Shift+M"));
+        modeStack.Children.Add(MakeSectionHeader("Display Style & Live Test Box", "Switch styles anytime here, from the tray icon, or with Ctrl+Shift+M"));
 
         var modeGrid = new System.Windows.Controls.Primitives.UniformGrid
         {
@@ -270,16 +309,32 @@ internal sealed class SettingsWindow : Window
         var pgHeaderGrid = new Grid { Margin = new Thickness(0, 2, 0, 5) };
         pgHeaderGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         pgHeaderGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var pgLabel = MakeMutedLabel("Test box: click below and type (try \"dobry den\", \"recieve\", or Tab + comma + Tab)");
+        var pgLabel = MakeMutedLabel("Test box: type \"insiporovat \", \"chatgpd \", or load the Signal sample & press Enter / Ctrl+Shift+K");
+
+        var pgBtns = new StackPanel { Orientation = WpfOrientation.Horizontal };
+        _samplePlaygroundBtn = MakeActionPill("Load Signal sample", out _samplePlaygroundText, LoadSignalSampleIntoPlayground);
+        _samplePlaygroundBtn.Margin = new Thickness(6, 0, 5, 0);
+        _scanPlaygroundBtn = MakeActionPill("Scan draft", out _scanPlaygroundText, () =>
+        {
+            _playgroundBox!.Focus();
+            _coordinator.SyncExternalDraftText(_playgroundBox.Text);
+            _coordinator.TriggerManualDraftScan();
+        });
+        _scanPlaygroundBtn.Margin = new Thickness(0, 0, 5, 0);
         _clearPlaygroundBtn = MakeActionPill("Clear", out _clearPlaygroundText, () =>
         {
             _playgroundBox!.Clear();
+            _coordinator.SyncExternalDraftText("");
             _playgroundBox.Focus();
         });
+        pgBtns.Children.Add(_samplePlaygroundBtn);
+        pgBtns.Children.Add(_scanPlaygroundBtn);
+        pgBtns.Children.Add(_clearPlaygroundBtn);
+
         Grid.SetColumn(pgLabel, 0);
-        Grid.SetColumn(_clearPlaygroundBtn, 1);
+        Grid.SetColumn(pgBtns, 1);
         pgHeaderGrid.Children.Add(pgLabel);
-        pgHeaderGrid.Children.Add(_clearPlaygroundBtn);
+        pgHeaderGrid.Children.Add(pgBtns);
         modeStack.Children.Add(pgHeaderGrid);
 
         _playgroundWrap = new Border
@@ -291,14 +346,14 @@ internal sealed class SettingsWindow : Window
         var pgInner = new Grid();
         _playgroundHint = new TextBlock
         {
-            Text = "Type English or Czech here to preview suggestions live...",
-            FontSize = 13.5,
+            Text = "Type English or Czech here (try \"můžeme insiporovat pro\" -> Alt+Backspace, or press Enter for Send Guard)...",
+            FontSize = 13,
             IsHitTestVisible = false,
             Margin = new Thickness(2, 1, 0, 0),
         };
         _playgroundBox = new WpfTextBox
         {
-            Height = 56,
+            Height = 76,
             AcceptsReturn = true,
             AcceptsTab = false,
             TextWrapping = TextWrapping.Wrap,
@@ -314,6 +369,9 @@ internal sealed class SettingsWindow : Window
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         };
+        _playgroundBox.GotKeyboardFocus += (_, _) => _coordinator.SetPlaygroundFocused(true);
+        _playgroundBox.LostKeyboardFocus += (_, _) => _coordinator.SetPlaygroundFocused(false);
+
         pgInner.Children.Add(_playgroundHint);
         pgInner.Children.Add(_playgroundBox);
         _playgroundWrap.Child = pgInner;
@@ -322,7 +380,153 @@ internal sealed class SettingsWindow : Window
         modeSection.Child = modeStack;
         body.Children.Add(modeSection);
 
-        // -- Section B: Appearance & Typing Behavior --
+        // -- Section B: Typo & Spellcheck Prototypes (1-4) --
+        var protoSection = MakeSectionCard(new Thickness(0, 0, 0, 10), new Thickness(16, 14, 16, 14));
+        var protoStack = new StackPanel();
+
+        var protoHeaderGrid = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        protoHeaderGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        protoHeaderGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var protoTitle = MakeSectionHeader(
+            "Typo & Spellcheck Prototypes (1-4)",
+            "Mix and match post-space lookback, surgical 2-tier auto-fix, whole-draft Send Guard, and unknown-word cues");
+
+        var presetRow = new StackPanel
+        {
+            Orientation = WpfOrientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+        _presetAllOnBtn = MakeActionPill("Enable all 4", out _presetAllOnText, () => ApplyPrototypePreset(allOn: true, defaultMix: false));
+        _presetAllOnBtn.Margin = new Thickness(0, 0, 5, 0);
+        _presetDefaultBtn = MakeActionPill("Default mix", out _presetDefaultText, () => ApplyPrototypePreset(allOn: false, defaultMix: true));
+        _presetDefaultBtn.Margin = new Thickness(0, 0, 5, 0);
+        _presetAllOffBtn = MakeActionPill("All off", out _presetAllOffText, () => ApplyPrototypePreset(allOn: false, defaultMix: false));
+        presetRow.Children.Add(_presetAllOnBtn);
+        presetRow.Children.Add(_presetDefaultBtn);
+        presetRow.Children.Add(_presetAllOffBtn);
+
+        Grid.SetColumn(protoTitle, 0);
+        Grid.SetColumn(presetRow, 1);
+        protoHeaderGrid.Children.Add(protoTitle);
+        protoHeaderGrid.Children.Add(presetRow);
+        protoStack.Children.Add(protoHeaderGrid);
+
+        _protoLookbackToggle = MakeToggleRow(
+            "1 · Post-Space Lookback Whisper: catch 1 & 2-edit typos after Space; Alt+Backspace fixes retroactively, Alt+L keeps word",
+            settings.ProtoLookbackWhisper,
+            v => { _settings.ProtoLookbackWhisper = v; PrototypesChanged?.Invoke(); });
+
+        _protoTwoTierToggle = MakeToggleRow(
+            "2 · Two-Tier Space Auto-Fix: auto-replace clear 1-edit typos & personal rules on Space (Backspace undo); hand 2-edit words to Lookback",
+            settings.ProtoTwoTierAutoFix,
+            v => { _settings.ProtoTwoTierAutoFix = v; PrototypesChanged?.Invoke(); });
+
+        _protoDraftToggle = MakeToggleRow(
+            "3a · Whole-Draft Scanner: press Ctrl+Shift+K anytime to check every word in your current message",
+            settings.ProtoDraftReview,
+            v => { _settings.ProtoDraftReview = v; PrototypesChanged?.Invoke(); });
+
+        _protoIdleDraftToggle = MakeToggleRow(
+            "3b · Idle Draft Check: automatically scan 3+ word drafts after a 1.3s typing pause",
+            settings.ProtoDraftIdleScan,
+            v => { _settings.ProtoDraftIdleScan = v; PrototypesChanged?.Invoke(); });
+
+        _protoSendGuardToggle = MakeToggleRow(
+            "3c · Chat Enter-to-Send Guard: catch unreviewed typos on Enter in Signal, Discord, Slack, Teams & Test box (Tab fixes all, Enter sends as-is)",
+            settings.ProtoChatSendGuard,
+            v => { _settings.ProtoChatSendGuard = v; PrototypesChanged?.Invoke(); });
+
+        _protoSendGuardAllToggle = MakeToggleRow(
+            "3d · Run Send Guard in all apps (also guard Enter in web browsers, Notepad, etc.)",
+            settings.ProtoSendGuardEverywhere,
+            v => { _settings.ProtoSendGuardEverywhere = v; PrototypesChanged?.Invoke(); });
+
+        _protoPulseToggle = MakeToggleRow(
+            "4a · Peripheral Caret Pulse: flash a subtle amber glow under the caret when spacing past an unknown word",
+            settings.ProtoCaretPulse,
+            v => { _settings.ProtoCaretPulse = v; PrototypesChanged?.Invoke(); });
+
+        _protoTickToggle = MakeToggleRow(
+            "4b · Soft Headphone Tick: play a subtle 24 ms tactile micro-click when spacing past an unknown word",
+            settings.ProtoAudioTick,
+            v => { _settings.ProtoAudioTick = v; PrototypesChanged?.Invoke(); });
+
+        protoStack.Children.Add(_protoLookbackToggle.Root);
+        protoStack.Children.Add(_protoTwoTierToggle.Root);
+        protoStack.Children.Add(_protoDraftToggle.Root);
+        protoStack.Children.Add(_protoIdleDraftToggle.Root);
+        protoStack.Children.Add(_protoSendGuardToggle.Root);
+        protoStack.Children.Add(_protoSendGuardAllToggle.Root);
+        protoStack.Children.Add(_protoPulseToggle.Root);
+
+        var tickRow = new Grid();
+        tickRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        tickRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _previewTickBtn = MakeActionPill("Preview tick", out _previewTickText, () => SoftTickPlayer.PlayUnknownWordTick(force: true));
+        _previewTickBtn.Margin = new Thickness(8, 0, 0, 0);
+        Grid.SetColumn(_protoTickToggle.Root, 0);
+        Grid.SetColumn(_previewTickBtn, 1);
+        tickRow.Children.Add(_protoTickToggle.Root);
+        tickRow.Children.Add(_previewTickBtn);
+        protoStack.Children.Add(tickRow);
+
+        // Personal words & custom typo rules subsection
+        var personalDivider = new Border
+        {
+            Height = 1,
+            Margin = new Thickness(0, 10, 0, 9),
+        };
+        _sectionCards.Add(personalDivider); // styled via palette border below
+        protoStack.Children.Add(new Border { Height = 6 });
+
+        _personalSummaryLabel = MakeMutedLabel("Personal words & typo rules (add \"word\" to keep, or \"typo=Fix\" like \"chatgpd=ChatGPT\"):");
+        _personalSummaryLabel.Margin = new Thickness(0, 2, 0, 6);
+        protoStack.Children.Add(_personalSummaryLabel);
+
+        var addPersRow = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        addPersRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        addPersRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        _addPersonalWrap = new Border
+        {
+            CornerRadius = new CornerRadius(7),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(8, 4, 8, 4),
+            Margin = new Thickness(0, 0, 6, 0),
+        };
+        _addPersonalBox = new WpfTextBox
+        {
+            BorderThickness = new Thickness(0),
+            Background = MediaBrushes.Transparent,
+            FontSize = 12.5,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            ToolTip = "Enter a valid word (e.g. droneboard) or a typo mapping (e.g. chatgpd=ChatGPT)",
+        };
+        _addPersonalBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == WpfKey.Enter)
+            {
+                e.Handled = true;
+                AddPersonalEntryFromInput();
+            }
+        };
+        _addPersonalWrap.Child = _addPersonalBox;
+
+        _addPersonalBtn = MakeActionPill("Add word / rule", out _addPersonalBtnText, AddPersonalEntryFromInput);
+        Grid.SetColumn(_addPersonalWrap, 0);
+        Grid.SetColumn(_addPersonalBtn, 1);
+        addPersRow.Children.Add(_addPersonalWrap);
+        addPersRow.Children.Add(_addPersonalBtn);
+        protoStack.Children.Add(addPersRow);
+
+        _personalChipsPanel = new WrapPanel();
+        protoStack.Children.Add(_personalChipsPanel);
+
+        protoSection.Child = protoStack;
+        body.Children.Add(protoSection);
+
+        // -- Section C: Appearance & Typing Behavior --
         var behaviorSection = MakeSectionCard(new Thickness(0, 0, 0, 10), new Thickness(16, 14, 16, 14));
         var behaviorStack = new StackPanel();
         behaviorStack.Children.Add(MakeSectionHeader("Appearance & Typing", "Adjust partial transparency, theme, and auto-space behavior"));
@@ -361,7 +565,7 @@ internal sealed class SettingsWindow : Window
             settings.SmartAutoSpaceSnap,
             v => SmartAutoSpaceRequested?.Invoke(v));
         _autoFixToggle = MakeToggleRow(
-            "Auto-fix high-confidence typos & diacritics on Space (1-Backspace undo)",
+            "Classic Space auto-fix (also auto-restores missing Czech diacritics like \"dobry\" -> \"dobrý\")",
             settings.AutoFixOnSpace,
             v => AutoFixRequested?.Invoke(v));
         _dockTopToggle = MakeToggleRow(
@@ -397,7 +601,7 @@ internal sealed class SettingsWindow : Window
         behaviorSection.Child = behaviorStack;
         body.Children.Add(behaviorSection);
 
-        // -- Section C: Per-App Ignore List --
+        // -- Section D: Per-App Ignore List --
         var excludeSection = MakeSectionCard(new Thickness(0, 0, 0, 4), new Thickness(16, 14, 16, 14));
         var excludeStack = new StackPanel();
         excludeStack.Children.Add(MakeSectionHeader(
@@ -542,7 +746,7 @@ internal sealed class SettingsWindow : Window
 
         _shortcutsHint = new TextBlock
         {
-            Text = "Tab accept · Alt+2..8 pick · Alt+M emojis · Esc close · Ctrl+Shift+M mode · Ctrl+Shift+Space pause",
+            Text = "Tab accept · Alt+2..8 pick · Alt+M emojis · Alt+Bksp lookback · Ctrl+Shift+K scan draft · Ctrl+Shift+M style",
             FontSize = 11,
             VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
@@ -577,6 +781,7 @@ internal sealed class SettingsWindow : Window
         _coordinator.EngineStatusChanged += status => _engineSubText.Text = $"Engine: {status}";
         _coordinator.PauseChanged += _ => RefreshStatusBanner();
         _coordinator.TargetAppStatusChanged += (_, _) => RefreshLastAppBar();
+        _coordinator.PersonalOverridesChanged += RebuildPersonalChips;
 
         ApplyPalette(palette);
         SyncFromSettings();
@@ -634,6 +839,11 @@ internal sealed class SettingsWindow : Window
         _playgroundBox.CaretBrush = palette.AccentBrush;
         _playgroundHint.Foreground = palette.TextMutedBrush;
 
+        _addPersonalWrap.Background = _inputBg;
+        _addPersonalWrap.BorderBrush = palette.BorderBrush;
+        _addPersonalBox.Foreground = palette.TextStrongBrush;
+        _addPersonalBox.CaretBrush = palette.AccentBrush;
+
         _lastAppBar.Background = _inputBg;
         _lastAppLabel.Foreground = palette.TextBrush;
 
@@ -650,7 +860,14 @@ internal sealed class SettingsWindow : Window
         foreach (var tr in _toggleRows) tr.ApplyPalette(palette);
 
         StyleActionPill(_pauseBtn, _pauseBtnText);
+        StyleActionPill(_samplePlaygroundBtn, _samplePlaygroundText);
+        StyleActionPill(_scanPlaygroundBtn, _scanPlaygroundText);
         StyleActionPill(_clearPlaygroundBtn, _clearPlaygroundText);
+        StyleActionPill(_presetAllOnBtn, _presetAllOnText);
+        StyleActionPill(_presetDefaultBtn, _presetDefaultText);
+        StyleActionPill(_presetAllOffBtn, _presetAllOffText);
+        StyleActionPill(_previewTickBtn, _previewTickText);
+        StyleActionPill(_addPersonalBtn, _addPersonalBtnText);
         StyleActionPill(_resetDockBtn, _resetDockText);
         StyleActionPill(_toggleLastAppBtn, _toggleLastAppBtnText);
         StyleActionPill(_addAppBtn, _addAppBtnText);
@@ -669,12 +886,24 @@ internal sealed class SettingsWindow : Window
         RefreshStatusBanner();
         RefreshModeCards();
         RefreshSegmentedButtons();
+
+        _protoLookbackToggle.SetValue(_settings.ProtoLookbackWhisper, notify: false);
+        _protoTwoTierToggle.SetValue(_settings.ProtoTwoTierAutoFix, notify: false);
+        _protoDraftToggle.SetValue(_settings.ProtoDraftReview, notify: false);
+        _protoIdleDraftToggle.SetValue(_settings.ProtoDraftIdleScan, notify: false);
+        _protoSendGuardToggle.SetValue(_settings.ProtoChatSendGuard, notify: false);
+        _protoSendGuardAllToggle.SetValue(_settings.ProtoSendGuardEverywhere, notify: false);
+        _protoPulseToggle.SetValue(_settings.ProtoCaretPulse, notify: false);
+        _protoTickToggle.SetValue(_settings.ProtoAudioTick, notify: false);
+
         _smartSpaceToggle.SetValue(_settings.SmartAutoSpaceSnap, notify: false);
         _autoFixToggle.SetValue(_settings.AutoFixOnSpace, notify: false);
         _dockTopToggle.SetValue(_settings.DockTopEdge, notify: false);
         _dockGhostToggle.SetValue(_settings.DockGhostIdle, notify: false);
         _whisperCompToggle.SetValue(_settings.WhisperCompletions, notify: false);
+
         RefreshLastAppBar();
+        RebuildPersonalChips();
         RebuildExcludedChips();
         _settings.EnsureInitialized();
         if (!_emojiInputBox.IsKeyboardFocused)
@@ -737,6 +966,161 @@ internal sealed class SettingsWindow : Window
         QuickEmojisChanged?.Invoke();
     }
 
+    private void LoadSignalSampleIntoPlayground()
+    {
+        _playgroundBox.Text = SignalSampleParagraph;
+        _playgroundBox.CaretIndex = _playgroundBox.Text.Length;
+        _playgroundBox.Focus();
+        _coordinator.SetPlaygroundFocused(true);
+        _coordinator.SyncExternalDraftText(SignalSampleParagraph);
+    }
+
+    private void ApplyPrototypePreset(bool allOn, bool defaultMix)
+    {
+        if (allOn)
+        {
+            _settings.ProtoLookbackWhisper = true;
+            _settings.ProtoTwoTierAutoFix = true;
+            _settings.ProtoDraftReview = true;
+            _settings.ProtoDraftIdleScan = true;
+            _settings.ProtoChatSendGuard = true;
+            _settings.ProtoCaretPulse = true;
+            _settings.ProtoAudioTick = true;
+        }
+        else if (defaultMix)
+        {
+            _settings.ProtoLookbackWhisper = true;
+            _settings.ProtoTwoTierAutoFix = false;
+            _settings.ProtoDraftReview = true;
+            _settings.ProtoDraftIdleScan = false;
+            _settings.ProtoChatSendGuard = true;
+            _settings.ProtoSendGuardEverywhere = false;
+            _settings.ProtoCaretPulse = true;
+            _settings.ProtoAudioTick = false;
+        }
+        else
+        {
+            _settings.ProtoLookbackWhisper = false;
+            _settings.ProtoTwoTierAutoFix = false;
+            _settings.ProtoDraftReview = false;
+            _settings.ProtoDraftIdleScan = false;
+            _settings.ProtoChatSendGuard = false;
+            _settings.ProtoSendGuardEverywhere = false;
+            _settings.ProtoCaretPulse = false;
+            _settings.ProtoAudioTick = false;
+        }
+
+        PrototypesChanged?.Invoke();
+    }
+
+    private void AddPersonalEntryFromInput()
+    {
+        string raw = (_addPersonalBox.Text ?? "").Trim();
+        _addPersonalBox.Clear();
+        if (string.IsNullOrEmpty(raw)) return;
+
+        int splitIdx = raw.IndexOf('=');
+        if (splitIdx < 0)
+            splitIdx = raw.IndexOf("->", StringComparison.Ordinal);
+
+        if (splitIdx > 0)
+        {
+            int sepLen = raw[splitIdx] == '=' ? 1 : 2;
+            string typo = raw[..splitIdx].Trim();
+            string target = raw[(splitIdx + sepLen)..].Trim();
+            _coordinator.AddPersonalTypoRule(typo, target);
+        }
+        else
+        {
+            _coordinator.LearnPersonalWord(raw);
+        }
+
+        RebuildPersonalChips();
+    }
+
+    private void RebuildPersonalChips()
+    {
+        _personalChipsPanel.Children.Clear();
+        var snap = _coordinator.GetPersonalOverridesSnapshot();
+
+        string importedSuffix = (snap.ImportedTsvWordsCount > 0 || snap.ImportedTsvRulesCount > 0)
+            ? $" (+ {snap.ImportedTsvWordsCount} words & {snap.ImportedTsvRulesCount} REPLACE rules from decisions.tsv)"
+            : "";
+        _personalSummaryLabel.Text =
+            $"Personal words & typo rules ({snap.UserWords.Count} words, {snap.UserTypoRules.Count} rules{importedSuffix}) · enter \"word\" or \"typo=Fix\":";
+
+        foreach (var (typo, fix) in snap.UserTypoRules.OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            string capturedTypo = typo;
+            var chip = BuildRemovableChip(
+                $"{typo} → {fix}",
+                isRule: true,
+                tooltip: $"Click to remove typo rule {typo} -> {fix}",
+                onRemove: () =>
+                {
+                    _coordinator.RemovePersonalTypoRule(capturedTypo);
+                    RebuildPersonalChips();
+                });
+            _personalChipsPanel.Children.Add(chip);
+        }
+
+        foreach (string word in snap.UserWords)
+        {
+            string capturedWord = word;
+            var chip = BuildRemovableChip(
+                word,
+                isRule: false,
+                tooltip: $"Click to remove \"{word}\" from personal words",
+                onRemove: () =>
+                {
+                    _coordinator.RemoveLearnedPersonalWord(capturedWord);
+                    RebuildPersonalChips();
+                });
+            _personalChipsPanel.Children.Add(chip);
+        }
+    }
+
+    private Border BuildRemovableChip(string label, bool isRule, string tooltip, Action onRemove)
+    {
+        var normalBg = isRule ? _palette.AccentTintBrush : _inputBg;
+        var normalBorder = isRule ? _palette.AccentBorderBrush : _palette.BorderBrush;
+
+        var chip = new Border
+        {
+            CornerRadius = new CornerRadius(999),
+            Background = normalBg,
+            BorderBrush = normalBorder,
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(9, 3, 8, 3),
+            Margin = new Thickness(0, 0, 6, 6),
+            Cursor = WpfCursors.Hand,
+            ToolTip = tooltip,
+        };
+
+        var row = new StackPanel { Orientation = WpfOrientation.Horizontal };
+        row.Children.Add(new TextBlock
+        {
+            Text = label,
+            FontSize = 11.5,
+            Foreground = isRule ? _palette.TextStrongBrush : _palette.TextBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        row.Children.Add(new TextBlock
+        {
+            Text = " ×",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = _palette.TextMutedBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        chip.Child = row;
+
+        chip.MouseEnter += (_, _) => chip.Background = _palette.HoverBrush;
+        chip.MouseLeave += (_, _) => chip.Background = normalBg;
+        chip.MouseLeftButtonUp += (_, _) => onRemove();
+        return chip;
+    }
+
     private void RefreshStatusBanner()
     {
         if (_coordinator.IsPaused)
@@ -772,7 +1156,7 @@ internal sealed class SettingsWindow : Window
                 ? Freeze(MediaColor.FromArgb(0xAA, mc.R, mc.G, mc.B))
                 : _palette.BorderBrush;
             entry.Title.Foreground = active ? _palette.TextStrongBrush : _palette.TextBrush;
-            entry.Desc.Foreground = _palette.TextMutedBrush;
+            entry.Desc.Foreground = active ? _palette.TextBrush : _palette.TextMutedBrush;
             entry.Dot.Background = active ? Freeze(mc) : _palette.TextMutedBrush;
             entry.Dot.Opacity = active ? 1.0 : 0.4;
         }
@@ -872,47 +1256,18 @@ internal sealed class SettingsWindow : Window
         foreach (string appName in _settings.ExcludedProcesses!)
         {
             string captured = appName;
-            var chip = new Border
-            {
-                CornerRadius = new CornerRadius(999),
-                Background = _inputBg,
-                BorderBrush = _palette.BorderBrush,
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(9, 3, 8, 3),
-                Margin = new Thickness(0, 0, 6, 6),
-                Cursor = WpfCursors.Hand,
-                ToolTip = $"Click to re-enable qtype in {captured}",
-            };
-
-            var row = new StackPanel { Orientation = WpfOrientation.Horizontal };
-            row.Children.Add(new TextBlock
-            {
-                Text = captured,
-                FontSize = 11.5,
-                Foreground = _palette.TextBrush,
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-            row.Children.Add(new TextBlock
-            {
-                Text = " ×",
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = _palette.TextMutedBrush,
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-            chip.Child = row;
-
-            chip.MouseEnter += (_, _) => chip.Background = _palette.HoverBrush;
-            chip.MouseLeave += (_, _) => chip.Background = _inputBg;
-            chip.MouseLeftButtonUp += (_, _) =>
-            {
-                _settings.ExcludedProcesses!.RemoveAll(x => x.Equals(captured, StringComparison.OrdinalIgnoreCase));
-                _settings.Save();
-                ExcludedAppsChanged?.Invoke();
-                RefreshLastAppBar();
-                RebuildExcludedChips();
-            };
-
+            var chip = BuildRemovableChip(
+                captured,
+                isRule: false,
+                tooltip: $"Click to re-enable qtype in {captured}",
+                onRemove: () =>
+                {
+                    _settings.ExcludedProcesses!.RemoveAll(x => x.Equals(captured, StringComparison.OrdinalIgnoreCase));
+                    _settings.Save();
+                    ExcludedAppsChanged?.Invoke();
+                    RefreshLastAppBar();
+                    RebuildExcludedChips();
+                });
             _excludedChipsPanel.Children.Add(chip);
         }
     }
@@ -943,6 +1298,7 @@ internal sealed class SettingsWindow : Window
         {
             Text = subtitle,
             FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 1, 0, 0),
         };
         _sectionHeaders.Add(h);
@@ -958,6 +1314,7 @@ internal sealed class SettingsWindow : Window
         {
             Text = text,
             FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Center,
         };
         _mutedLabels.Add(tb);

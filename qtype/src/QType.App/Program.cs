@@ -38,22 +38,43 @@ public static class Program
         var palette = ThemePalette.Create(settings.Theme, settings.Glass);
 
         IPrototypeWindow? activeWindow = null;
+        LookbackWhisperWindow? lookbackRef = null;
+        DraftReviewWindow? draftReviewRef = null;
+
         var coordinator = new TypingCoordinator(
             app.Dispatcher,
             predictionLimit: ModeLimit(settings.Mode),
             supportVerticalNav: settings.Mode == OverlayMode.PopupList,
             defaultAutoFixOnSpace: settings.AutoFixOnSpace,
             defaultSmartAutoSpaceSnap: settings.SmartAutoSpaceSnap,
-            isPointInsideOverlay: (x, y) => activeWindow?.ContainsPhysicalScreenPoint(x, y) == true);
+            isPointInsideOverlay: (x, y) =>
+                activeWindow?.ContainsPhysicalScreenPoint(x, y) == true ||
+                lookbackRef?.ContainsPhysicalScreenPoint(x, y) == true ||
+                draftReviewRef?.ContainsPhysicalScreenPoint(x, y) == true);
 
         coordinator.SetExcludedProcesses(settings.ExcludedProcesses!);
         coordinator.SetQuickEmojis(settings.QuickEmojis!);
         TwemojiRenderer.Prewarm(settings.QuickEmojis!);
+        coordinator.SetProtoLookbackWhisper(settings.ProtoLookbackWhisper);
+        coordinator.SetProtoTwoTierAutoFix(settings.ProtoTwoTierAutoFix);
+        coordinator.SetProtoDraftReview(settings.ProtoDraftReview);
+        coordinator.SetProtoDraftIdleScan(settings.ProtoDraftIdleScan);
+        coordinator.SetProtoChatSendGuard(settings.ProtoChatSendGuard);
+        coordinator.SetProtoSendGuardEverywhere(settings.ProtoSendGuardEverywhere);
+        coordinator.SetProtoCaretPulse(settings.ProtoCaretPulse);
+        coordinator.SetProtoAudioTick(settings.ProtoAudioTick);
 
         var pillWindow = new CaretPillWindow(coordinator, palette);
         var dockWindow = new BottomDockWindow(coordinator, palette, settings.DockTopEdge, settings.DockGhostIdle);
         var whisperWindow = new QuietWhisperWindow(coordinator, palette, settings.WhisperCompletions);
         var popupListWindow = new PopupListWindow(coordinator, palette);
+
+        var lookbackWindow = new LookbackWhisperWindow(coordinator, palette);
+        var draftReviewWindow = new DraftReviewWindow(coordinator, palette);
+        var caretPulseWindow = new CaretPulseWindow(palette);
+        lookbackRef = lookbackWindow;
+        draftReviewRef = draftReviewWindow;
+
         var settingsWindow = new SettingsWindow(settings, coordinator, palette);
 
         IPrototypeWindow WindowFor(OverlayMode mode) => mode switch
@@ -127,6 +148,9 @@ public static class Program
             dockWindow.ApplyPalette(palette);
             whisperWindow.ApplyPalette(palette);
             popupListWindow.ApplyPalette(palette);
+            lookbackWindow.ApplyPalette(palette);
+            draftReviewWindow.ApplyPalette(palette);
+            caretPulseWindow.ApplyPalette(palette);
             settingsWindow.ApplyPalette(palette);
             tray.SyncAll(settings);
         }
@@ -171,6 +195,20 @@ public static class Program
             SyncAllSettingViews();
         }
 
+        void ApplyPrototypesFromSettings()
+        {
+            settings.Save();
+            coordinator.SetProtoLookbackWhisper(settings.ProtoLookbackWhisper);
+            coordinator.SetProtoTwoTierAutoFix(settings.ProtoTwoTierAutoFix);
+            coordinator.SetProtoDraftReview(settings.ProtoDraftReview);
+            coordinator.SetProtoDraftIdleScan(settings.ProtoDraftIdleScan);
+            coordinator.SetProtoChatSendGuard(settings.ProtoChatSendGuard);
+            coordinator.SetProtoSendGuardEverywhere(settings.ProtoSendGuardEverywhere);
+            coordinator.SetProtoCaretPulse(settings.ProtoCaretPulse);
+            coordinator.SetProtoAudioTick(settings.ProtoAudioTick);
+            SyncAllSettingViews();
+        }
+
         void ToggleProcessExclusion(string procName)
         {
             string norm = AppSettings.NormalizeProcessName(procName);
@@ -191,11 +229,32 @@ public static class Program
         }
 
         coordinator.SnapshotUpdated += snap => activeWindow?.UpdateSnapshot(snap);
-        coordinator.CaretUpdated += probe => activeWindow?.UpdateCaret(probe);
+        coordinator.CaretUpdated += probe =>
+        {
+            activeWindow?.UpdateCaret(probe);
+            lookbackWindow.UpdateCaret(probe);
+            draftReviewWindow.UpdateCaret(probe);
+        };
         coordinator.SuggestionAccepted += (word, idx, wasAuto) => activeWindow?.OnSuggestionAccepted(word, idx, wasAuto);
         coordinator.AutoFixReverted += orig => activeWindow?.OnAutoFixReverted(orig);
         coordinator.SelectionChanged += idx => activeWindow?.OnSelectionChanged(idx);
         coordinator.DismissRequested += () => activeWindow?.Dismiss();
+
+        coordinator.LookbackChanged += state => lookbackWindow.UpdateLookback(state);
+        coordinator.DraftReviewChanged += state => draftReviewWindow.UpdateDraftState(state);
+        coordinator.UnknownWordCommitted += _ => caretPulseWindow.TriggerPulse(coordinator.LatestCaret);
+        coordinator.FeedbackToastRequested += toast =>
+        {
+            // QuietWhisper already shows its own auto-fix toast when active; LookbackWhisperWindow
+            // covers feedback toasts cleanly across all modes without duplicating QuietWhisper's pill.
+            if (settings.Mode == OverlayMode.QuietWhisper &&
+                toast.Badge is "AUTO-FIXED" or "REVERTED")
+            {
+                return;
+            }
+            lookbackWindow.ShowFeedbackToast(toast);
+        };
+
         coordinator.EngineStatusChanged += status =>
         {
             pillWindow.OnEngineStatusChanged(status);
@@ -220,6 +279,7 @@ public static class Program
         tray.DockGhostChanged += ApplyDockGhost;
         tray.DockResetRequested += () => dockWindow.ResetPosition();
         tray.WhisperCompletionsChanged += ApplyWhisperCompletions;
+        tray.PrototypesChanged += ApplyPrototypesFromSettings;
         tray.ToggleLastAppExcludedRequested += () => ToggleProcessExclusion(coordinator.LastTargetProcess);
 
         // Settings window bindings
@@ -231,6 +291,7 @@ public static class Program
         settingsWindow.DockGhostRequested += ApplyDockGhost;
         settingsWindow.DockResetRequested += () => dockWindow.ResetPosition();
         settingsWindow.WhisperCompletionsRequested += ApplyWhisperCompletions;
+        settingsWindow.PrototypesChanged += ApplyPrototypesFromSettings;
         settingsWindow.ExcludedAppsChanged += () =>
         {
             coordinator.SetExcludedProcesses(settings.ExcludedProcesses!);
@@ -252,6 +313,9 @@ public static class Program
                 try { dockWindow.DeactivateMode(); } catch { }
                 try { whisperWindow.Dismiss(); } catch { }
                 try { popupListWindow.Dismiss(); } catch { }
+                try { lookbackWindow.Dismiss(); } catch { }
+                try { draftReviewWindow.Dismiss(); } catch { }
+                try { caretPulseWindow.Close(); } catch { }
                 try { settingsWindow.AllowCloseAndShutdown(); } catch { }
                 try { coordinator.Dispose(); } catch { }
                 try { tray.Dispose(); } catch { }
@@ -276,7 +340,7 @@ public static class Program
             var accent = ModeAccent(settings.Mode);
             OverlayWindowBase.ShowLaunchToast(
                 $"qtype · {ModeTitle(settings.Mode)}",
-                "Click tray icon or Ctrl+Shift+O for Settings · Ctrl+Shift+M switches style",
+                "Ctrl+Shift+O Settings · Alt+M emojis · Ctrl+Shift+K scan draft · Alt+Bksp lookback",
                 palette,
                 MediaColor.FromRgb(accent.R, accent.G, accent.B));
         };
@@ -344,6 +408,7 @@ public static class Program
 
 internal sealed class UnifiedTrayController : IDisposable
 {
+    private readonly AppSettings _settings;
     private readonly WinForms.NotifyIcon _notifyIcon;
     private readonly WinForms.ContextMenuStrip _menu;
     private readonly WinForms.ToolStripMenuItem _statusItem;
@@ -354,6 +419,15 @@ internal sealed class UnifiedTrayController : IDisposable
     private readonly WinForms.ToolStripMenuItem _dockTopItem;
     private readonly WinForms.ToolStripMenuItem _dockGhostItem;
     private readonly WinForms.ToolStripMenuItem _whisperCompItem;
+
+    private readonly WinForms.ToolStripMenuItem _protoLookbackItem;
+    private readonly WinForms.ToolStripMenuItem _protoTwoTierItem;
+    private readonly WinForms.ToolStripMenuItem _protoDraftItem;
+    private readonly WinForms.ToolStripMenuItem _protoIdleDraftItem;
+    private readonly WinForms.ToolStripMenuItem _protoSendGuardItem;
+    private readonly WinForms.ToolStripMenuItem _protoPulseItem;
+    private readonly WinForms.ToolStripMenuItem _protoTickItem;
+
     private readonly Dictionary<OverlayMode, WinForms.ToolStripMenuItem> _modeItems = [];
     private readonly Dictionary<ThemePreference, WinForms.ToolStripMenuItem> _themeItems = [];
     private readonly Dictionary<GlassLevel, WinForms.ToolStripMenuItem> _glassItems = [];
@@ -376,11 +450,13 @@ internal sealed class UnifiedTrayController : IDisposable
     public event Action<bool>? DockGhostChanged;
     public event Action? DockResetRequested;
     public event Action<bool>? WhisperCompletionsChanged;
+    public event Action? PrototypesChanged;
     public event Action? ToggleLastAppExcludedRequested;
     public event Action? QuitRequested;
 
     public UnifiedTrayController(AppSettings settings, TypingCoordinator coordinator)
     {
+        _settings = settings;
         _coordinator = coordinator;
         _activeMode = settings.Mode;
         using (var masterBmp = AppIconAssets.LoadGdiMaster())
@@ -391,7 +467,7 @@ internal sealed class UnifiedTrayController : IDisposable
         }
 
         _menu = new WinForms.ContextMenuStrip();
-        var openSettingsItem = new WinForms.ToolStripMenuItem("qtype settings... (Ctrl+Shift+O)", null, (_, _) => OpenSettingsRequested?.Invoke())
+        var openSettingsItem = new WinForms.ToolStripMenuItem("qtype settings & Typo Lab... (Ctrl+Shift+O)", null, (_, _) => OpenSettingsRequested?.Invoke())
         {
             Font = new Font("Segoe UI", 9f, System.Drawing.FontStyle.Bold),
         };
@@ -406,6 +482,59 @@ internal sealed class UnifiedTrayController : IDisposable
         AddModeItem(OverlayMode.BottomDock, "2 · Bottom Dock (fixed 4x2 glass bar)");
         AddModeItem(OverlayMode.QuietWhisper, "3 · Quiet Whisper (invisible until needed)");
         AddModeItem(OverlayMode.PopupList, "4 · Popup List (vertical list at cursor)");
+
+        _menu.Items.Add(new WinForms.ToolStripSeparator());
+
+        // Typo & Spellcheck Prototypes submenu
+        var protoMenu = new WinForms.ToolStripMenuItem("Typo Prototypes (1-4)");
+
+        _protoLookbackItem = MakeProtoMenuToggle(
+            "1 · Post-Space Lookback Whisper (Alt+Bksp fix, Alt+L keep)",
+            settings.ProtoLookbackWhisper,
+            v => _settings.ProtoLookbackWhisper = v);
+        _protoTwoTierItem = MakeProtoMenuToggle(
+            "2 · Two-Tier Space Auto-Fix (Backspace undo)",
+            settings.ProtoTwoTierAutoFix,
+            v => _settings.ProtoTwoTierAutoFix = v);
+        _protoDraftItem = MakeProtoMenuToggle(
+            "3a · Whole-Draft Check (Ctrl+Shift+K)",
+            settings.ProtoDraftReview,
+            v => _settings.ProtoDraftReview = v);
+        _protoIdleDraftItem = MakeProtoMenuToggle(
+            "3b · Auto-scan draft after 1.3s pause",
+            settings.ProtoDraftIdleScan,
+            v => _settings.ProtoDraftIdleScan = v);
+        _protoSendGuardItem = MakeProtoMenuToggle(
+            "3c · Chat Enter-to-Send Guard (Signal, Discord, Test box)",
+            settings.ProtoChatSendGuard,
+            v => _settings.ProtoChatSendGuard = v);
+        _protoPulseItem = MakeProtoMenuToggle(
+            "4a · Amber Caret Pulse on unknown words",
+            settings.ProtoCaretPulse,
+            v => _settings.ProtoCaretPulse = v);
+        _protoTickItem = MakeProtoMenuToggle(
+            "4b · Soft Headphone Tick on unknown words",
+            settings.ProtoAudioTick,
+            v => _settings.ProtoAudioTick = v);
+
+        var scanNowItem = new WinForms.ToolStripMenuItem(
+            "Scan current draft now (Ctrl+Shift+K)",
+            null,
+            (_, _) => coordinator.TriggerManualDraftScan());
+
+        protoMenu.DropDownItems.AddRange([
+            _protoLookbackItem,
+            _protoTwoTierItem,
+            new WinForms.ToolStripSeparator(),
+            _protoDraftItem,
+            _protoIdleDraftItem,
+            _protoSendGuardItem,
+            scanNowItem,
+            new WinForms.ToolStripSeparator(),
+            _protoPulseItem,
+            _protoTickItem,
+        ]);
+        _menu.Items.Add(protoMenu);
 
         _menu.Items.Add(new WinForms.ToolStripSeparator());
 
@@ -429,7 +558,7 @@ internal sealed class UnifiedTrayController : IDisposable
         };
         _menu.Items.Add(_smartSpaceItem);
 
-        _autoFixItem = new WinForms.ToolStripMenuItem("Auto-fix typos on Space (1-Backspace undo)")
+        _autoFixItem = new WinForms.ToolStripMenuItem("Classic Space auto-fix (includes diacritics)")
         {
             CheckOnClick = true,
             Checked = settings.AutoFixOnSpace,
@@ -536,6 +665,22 @@ internal sealed class UnifiedTrayController : IDisposable
         SyncAll(settings);
     }
 
+    private WinForms.ToolStripMenuItem MakeProtoMenuToggle(string label, bool initial, Action<bool> setter)
+    {
+        var item = new WinForms.ToolStripMenuItem(label)
+        {
+            CheckOnClick = true,
+            Checked = initial,
+        };
+        item.CheckedChanged += (_, _) =>
+        {
+            if (_syncing) return;
+            setter(item.Checked);
+            PrototypesChanged?.Invoke();
+        };
+        return item;
+    }
+
     private void AddModeItem(OverlayMode mode, string label)
     {
         var item = new WinForms.ToolStripMenuItem(label, null, (_, _) => ModeSelected?.Invoke(mode));
@@ -557,6 +702,15 @@ internal sealed class UnifiedTrayController : IDisposable
             _dockTopItem.Checked = settings.DockTopEdge;
             _dockGhostItem.Checked = settings.DockGhostIdle;
             _whisperCompItem.Checked = settings.WhisperCompletions;
+
+            _protoLookbackItem.Checked = settings.ProtoLookbackWhisper;
+            _protoTwoTierItem.Checked = settings.ProtoTwoTierAutoFix;
+            _protoDraftItem.Checked = settings.ProtoDraftReview;
+            _protoIdleDraftItem.Checked = settings.ProtoDraftIdleScan;
+            _protoSendGuardItem.Checked = settings.ProtoChatSendGuard;
+            _protoPulseItem.Checked = settings.ProtoCaretPulse;
+            _protoTickItem.Checked = settings.ProtoAudioTick;
+
             RefreshLastAppItem(_coordinator.LastTargetProcess, _coordinator.IsProcessExcluded(_coordinator.LastTargetProcess));
             UpdateTrayIconAndTip();
         }

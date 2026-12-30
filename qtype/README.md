@@ -13,11 +13,16 @@ Requires the `.NET 11` Windows Desktop Runtime (`x64`).
 
 ## Controls & UX Features
 
-- **Settings & Playground (`Ctrl+Shift+O` or left-click the tray icon):** Visual mode picker, built-in live typing test box, theme & transparency controls, and an editable **Paused Apps** list (pre-populated with common terminals and IDEs such as `WindowsTerminal`, `powershell`, `Code`, `devenv`, and `rider64` so `Tab` stays owned by your IDE/shell).
+- **Settings & Typo Lab (`Ctrl+Shift+O` or left-click the tray icon):** Visual mode picker, built-in live typing test box (with a 1-click Signal bilingual typo sample), theme & transparency controls, **Typo & Spellcheck Prototypes (1-4)** toggles, editable personal words & `typo=Fix` rules, and an editable **Paused Apps** list (pre-populated with common terminals and IDEs such as `WindowsTerminal`, `powershell`, `Code`, `devenv`, and `rider64` so `Tab` stays owned by your IDE/shell).
 - `Tab`: Accept the highlighted suggestion (`Tab` and `Alt+2`..`Alt+8` badges are shown explicitly on chips).
 - `Alt+1` to `Alt+8`: Accept suggestion 1 to 8 (`Ctrl` excluded so Czech `AltGr` stays intact).
 - `Alt+M`: Toggle the quick emoji strip (`😁 🤣 🥹 ❤️ 😭 😋 🫠 😅` by default, editable in Settings) right in your active overlay; insert with `Tab`, `Alt+1..8`, or click, and keep holding `Alt` while tapping `1..8` repeatedly to insert multiple emojis before releasing `Alt`.
 - `Alt+Up` / `Alt+Down`: Move selection in Popup List mode (automatically matches visual direction when flipped above the cursor).
+- **Typo & Spellcheck Prototypes (toggle individually or together in Settings or Tray -> Typo Prototypes):**
+  1. **Post-Space Lookback Whisper (`Alt+Backspace` fix, `Alt+L` keep):** Catches 1-edit and 2-edit finished-word typos (`insiporovat -> inspirovat`) after `Space` or punctuation, keeping a compact badge above the caret line for the next ~45 characters so `Alt+Backspace` fixes it retroactively without breaking stride and `Alt+L` saves intentional new words to `personal-overrides.json`.
+  2. **Two-Tier Space Auto-Fix (`Backspace` instant undo):** Auto-replaces only near-certain 1-edit OOV typos (`chatgpd -> ChatGPT`) and personal `typo=Fix` / `decisions.tsv` `REPLACE:` rules on `Space`, handing 2-edit or uncertain words to Lookback Whisper instead of guessing.
+  3. **Whole-Draft Scanner (`Ctrl+Shift+K` / idle pause) & Chat `Enter` Send Guard:** Scans every word in your draft (recognizing productive Czech loanword case endings like `Signalu`, `Discordu`, `Clauda`, `enginu` and prefixes like `vyexportoval`); optional Send Guard intercepts `Enter` in chat apps (`Signal`, `Discord`, `Slack`, `Teams`, `Telegram`, `WhatsApp`, plus the Settings Test Box) when unreviewed typos remain (`Tab` fixes all, `Enter` again sends as-is).
+  4. **Peripheral Caret Pulse & Soft Headphone Tick:** Click-through 440 ms amber caret glow and/or synthesized 24 ms tactile headphone micro-click when spacing past an unknown word.
 - **Smart auto-space snap-back (ON by default):** Accepting a suggestion inserts a trailing space. Typing `, . ; ! ?` moves the punctuation before the space (`"first "` + `,` -> `"first, "`), keeps chaining `Tab` spaced cleanly (`"first, second "`), snaps repeated punctuation (`...`, `?!`), and swallows a reflexive `Space` so you never get double spaces.
 - `Esc`: Dismiss the current popup.
 - `Ctrl+Shift+M`: Cycle through the four display modes live.
@@ -27,7 +32,7 @@ Requires the `.NET 11` Windows Desktop Runtime (`x64`).
 ## Shared Data & Optional Personal Models
 
 - **Stock engine data (`dist/data/`):** Populated by `build.sh` from `../engine/data/` (~16 MB total).
-- **Personal models:** Drop `personal-model.json`, `lm-en.personal.bin`, or `lm-cs.personal.bin` into `dist/data/` (or `dist/` next to `qtype.exe`, or `%LocalAppData%\qtype\`).
+- **Personal models:** Drop `personal-model.json`, `lm-en.personal.bin`, `lm-cs.personal.bin`, or `decisions.tsv` into `dist/data/` (or `dist/` next to `qtype.exe`, or `%LocalAppData%\qtype\`). Live `Alt+L` learned words and custom `typo=Fix` rules persist in `%LocalAppData%\qtype\personal-overrides.json`.
 
 ## Building
 

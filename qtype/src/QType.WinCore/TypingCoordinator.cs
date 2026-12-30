@@ -4,12 +4,38 @@ using QType.Engine;
 
 namespace QType.WinCore;
 
+public sealed record LookbackTypoState(
+    string OriginalWord,
+    WordCheckStatus Status,
+    IReadOnlyList<TypoCandidate> Candidates,
+    int BufferWordStart,
+    int CharsTypedAfter,
+    DateTime UtcCreated)
+{
+    public bool HasFix => Candidates.Count > 0;
+    public string? TopFix => Candidates.Count > 0 ? Candidates[0].Word : null;
+}
+
+public sealed record DraftReviewState(
+    string DraftText,
+    IReadOnlyList<DraftTypoIssue> Issues,
+    bool TriggeredBySendGuard);
+
+public sealed record FeedbackToastEvent(
+    string Badge,
+    string MainText,
+    string Hint,
+    bool IsPositive);
+
 public sealed class TypingCoordinator : IDisposable
 {
+    private const int MaxLookbackTrailingChars = 48;
+
     private readonly Dispatcher _dispatcher;
     private readonly EngineRuntime _engine;
     private readonly TextSession _session = new();
     private readonly CaretAndContextTracker _caretTracker = new();
+    private readonly DispatcherTimer _idleDraftScanTimer;
 
     private readonly Win32Interop.LowLevelHookProc _kbdProc;
     private readonly Win32Interop.LowLevelHookProc _mouseProc;
@@ -29,10 +55,28 @@ public sealed class TypingCoordinator : IDisposable
         "ShellHost",
     };
 
+    private static readonly HashSet<string> ChatAppProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Signal",
+        "Discord",
+        "DiscordPTB",
+        "DiscordCanary",
+        "Slack",
+        "Teams",
+        "ms-teams",
+        "Telegram",
+        "WhatsApp",
+        "Element",
+        "Beeper",
+        "Caprine",
+        "Ferdium",
+    };
+
     private readonly HashSet<string> _excludedProcesses = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _excludeLock = new();
     private readonly HashSet<uint> _swallowedVks = [];
     private readonly object _swallowLock = new();
+    private readonly HashSet<string> _suppressedAutoFixWords = new(StringComparer.OrdinalIgnoreCase);
 
     // Fast volatile flags read inside WH_KEYBOARD_LL without locking or COM calls.
     private volatile int _predictionLimit;
@@ -56,8 +100,31 @@ public sealed class TypingCoordinator : IDisposable
     public bool IsEmojiMode => _emojiMode;
 
     private List<string> _quickEmojis = ["😁", "🤣", "🥹", "❤️", "😭", "😋", "🫠", "😅"];
+
+    // 4 Typo & Spellcheck prototype flags (read safely from hook/UI threads).
+    private volatile bool _protoLookbackWhisper = true;
+    private volatile bool _protoTwoTierAutoFix;
+    private volatile bool _protoDraftReview = true;
+    private volatile bool _protoDraftIdleScan;
+    private volatile bool _protoChatSendGuard = true;
+    private volatile bool _protoSendGuardEverywhere;
+    private volatile bool _protoCaretPulse = true;
+    private volatile bool _protoAudioTick;
+
+    private volatile bool _lookbackActive;
+    private volatile bool _lookbackHasFix;
+    private volatile bool _draftReviewVisible;
+    private volatile int _draftIssueCount;
+    private volatile bool _draftHasUnreviewedTypos;
+    private volatile bool _isCurrentTargetChatOrPlayground;
+    private volatile bool _playgroundFocused;
     private SuggestionSnapshot _currentSnapshot;
     private ScoredSuggestion _pendingSpaceFix;
+    private LookbackTypoState? _activeLookback;
+    private DraftReviewState? _activeDraftReview;
+    private string _reviewedDraftSnapshot = "";
+    private string _idleScannedSnapshot = "";
+
     private IntPtr _lastForegroundHwnd;
     private string _currentForegroundProcess = "";
     private string _lastTargetProcess = "";
@@ -71,6 +138,18 @@ public sealed class TypingCoordinator : IDisposable
     public string LastTargetProcess => _lastTargetProcess;
     public bool AutoFixOnSpace => _autoFixOnSpace;
     public bool SmartAutoSpaceSnap => _smartAutoSpaceSnap;
+
+    public bool ProtoLookbackWhisper => _protoLookbackWhisper;
+    public bool ProtoTwoTierAutoFix => _protoTwoTierAutoFix;
+    public bool ProtoDraftReview => _protoDraftReview;
+    public bool ProtoDraftIdleScan => _protoDraftIdleScan;
+    public bool ProtoChatSendGuard => _protoChatSendGuard;
+    public bool ProtoSendGuardEverywhere => _protoSendGuardEverywhere;
+    public bool ProtoCaretPulse => _protoCaretPulse;
+    public bool ProtoAudioTick => _protoAudioTick;
+
+    public LookbackTypoState? ActiveLookback => _activeLookback;
+    public DraftReviewState? ActiveDraftReview => _activeDraftReview;
     public int SelectedIndex => _selectedIndex;
     public SuggestionSnapshot CurrentSnapshot => _currentSnapshot;
     public CaretProbeResult? LatestCaret => _caretTracker.Latest;
@@ -87,6 +166,13 @@ public sealed class TypingCoordinator : IDisposable
     public event Action? OpenSettingsRequested;
     public event Action<string, bool>? TargetAppStatusChanged; // (lastTargetProcess, isCurrentlyExcluded)
     public event Action<string>? EngineStatusChanged;
+
+    // Prototype events for Lookback Whisper, Draft Review / Send Guard, Caret Pulse, and Feedback Toasts.
+    public event Action<LookbackTypoState?>? LookbackChanged;
+    public event Action<DraftReviewState?>? DraftReviewChanged;
+    public event Action<FinishedWordInspection>? UnknownWordCommitted;
+    public event Action<FeedbackToastEvent>? FeedbackToastRequested;
+    public event Action? PersonalOverridesChanged;
 
     public TypingCoordinator(
         Dispatcher dispatcher,
@@ -106,11 +192,22 @@ public sealed class TypingCoordinator : IDisposable
         _engine = new EngineRuntime(DiskDataProvider.ReadAsset, loadFullSynchronously: false);
         _currentSnapshot = SuggestionSnapshot.Empty(_engine.Status);
 
+        _idleDraftScanTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(1350),
+        };
+        _idleDraftScanTimer.Tick += (_, _) =>
+        {
+            _idleDraftScanTimer.Stop();
+            OnIdleDraftTimerFired();
+        };
+
         _engine.StatusChanged += status =>
         {
             _dispatcher.BeginInvoke(() =>
             {
                 EngineStatusChanged?.Invoke(status);
+                PersonalOverridesChanged?.Invoke();
                 SchedulePrediction();
             });
         };
@@ -193,6 +290,9 @@ public sealed class TypingCoordinator : IDisposable
 
     private void ShowEmojiBar()
     {
+        if (_draftReviewVisible)
+            CloseDraftReview(markReviewed: false);
+
         _emojiMode = true;
         _emojiInsertedWhileAltHeld = false;
         _selectedIndex = 0;
@@ -206,13 +306,33 @@ public sealed class TypingCoordinator : IDisposable
         _caretTracker.RequestProbe(includeContextSync: false);
     }
 
+    public void SetPlaygroundFocused(bool focused)
+    {
+        _playgroundFocused = focused;
+        RefreshSendGuardTargetFlag();
+    }
+
+    public void SyncExternalDraftText(string text)
+    {
+        _session.SetBufferFromExternalContext(text);
+        _reviewedDraftSnapshot = "";
+        _idleScannedSnapshot = "";
+        ClearActiveLookback();
+        CloseDraftReview();
+        SchedulePrediction();
+        _caretTracker.RequestProbe(includeContextSync: false);
+    }
+
     public void SetPaused(bool paused)
     {
         if (_paused == paused) return;
         _paused = paused;
         if (paused)
         {
+            _idleDraftScanTimer.Stop();
             _session.Clear();
+            ClearActiveLookback();
+            CloseDraftReview();
             ClearVolatileFlags();
             DismissRequested?.Invoke();
         }
@@ -224,13 +344,110 @@ public sealed class TypingCoordinator : IDisposable
     public void SetAutoFixOnSpace(bool enabled)
     {
         _autoFixOnSpace = enabled;
-        UpdateVolatileFlags();
+        SchedulePrediction();
     }
 
     public void SetSmartAutoSpaceSnap(bool enabled)
     {
         _smartAutoSpaceSnap = enabled;
         if (!enabled) _autoSpacePending = false;
+    }
+
+    public void SetProtoLookbackWhisper(bool enabled)
+    {
+        _protoLookbackWhisper = enabled;
+        if (!enabled) ClearActiveLookback();
+    }
+
+    public void SetProtoTwoTierAutoFix(bool enabled)
+    {
+        _protoTwoTierAutoFix = enabled;
+        SchedulePrediction();
+    }
+
+    public void SetProtoDraftReview(bool enabled)
+    {
+        _protoDraftReview = enabled;
+        if (!enabled)
+        {
+            _idleDraftScanTimer.Stop();
+            CloseDraftReview();
+        }
+        else
+        {
+            SchedulePrediction();
+        }
+    }
+
+    public void SetProtoDraftIdleScan(bool enabled)
+    {
+        _protoDraftIdleScan = enabled;
+        if (!enabled) _idleDraftScanTimer.Stop();
+    }
+
+    public void SetProtoChatSendGuard(bool enabled)
+    {
+        _protoChatSendGuard = enabled;
+        RefreshSendGuardTargetFlag();
+        SchedulePrediction();
+    }
+
+    public void SetProtoSendGuardEverywhere(bool enabled)
+    {
+        _protoSendGuardEverywhere = enabled;
+        RefreshSendGuardTargetFlag();
+    }
+
+    public void SetProtoCaretPulse(bool enabled) => _protoCaretPulse = enabled;
+
+    public void SetProtoAudioTick(bool enabled) => _protoAudioTick = enabled;
+
+    public PersonalOverridesSnapshot GetPersonalOverridesSnapshot() =>
+        _engine.GetPersonalOverridesSnapshot();
+
+    public bool LearnPersonalWord(string word)
+    {
+        bool ok = _engine.LearnPersonalWord(word);
+        if (ok)
+        {
+            _suppressedAutoFixWords.Remove(word);
+            PersonalOverridesChanged?.Invoke();
+            SchedulePrediction();
+        }
+        return ok;
+    }
+
+    public bool RemoveLearnedPersonalWord(string word)
+    {
+        bool ok = _engine.RemoveLearnedPersonalWord(word);
+        if (ok)
+        {
+            PersonalOverridesChanged?.Invoke();
+            SchedulePrediction();
+        }
+        return ok;
+    }
+
+    public bool AddPersonalTypoRule(string typo, string target)
+    {
+        bool ok = _engine.AddPersonalTypoRule(typo, target);
+        if (ok)
+        {
+            PersonalOverridesChanged?.Invoke();
+            SchedulePrediction();
+        }
+        return ok;
+    }
+
+    public bool RemovePersonalTypoRule(string typo)
+    {
+        bool ok = _engine.RemovePersonalTypoRule(typo);
+        if (ok)
+        {
+            PersonalOverridesChanged?.Invoke();
+            SchedulePrediction();
+        }
+        return ok;
     }
 
     public void SetExcludedProcesses(IEnumerable<string> processes)
@@ -282,15 +499,44 @@ public sealed class TypingCoordinator : IDisposable
         bool excluded = IsProcessExcluded(norm);
         bool wasExcluded = _isExcludedApp;
         _isExcludedApp = excluded;
+        RefreshSendGuardTargetFlag();
 
         if (excluded && !wasExcluded)
         {
+            _idleDraftScanTimer.Stop();
             _session.Clear();
+            ClearActiveLookback();
+            CloseDraftReview();
             ClearVolatileFlags();
             DismissRequested?.Invoke();
         }
 
         TargetAppStatusChanged?.Invoke(_lastTargetProcess, IsProcessExcluded(_lastTargetProcess));
+    }
+
+    private void RefreshSendGuardTargetFlag()
+    {
+        if (!_protoChatSendGuard)
+        {
+            _isCurrentTargetChatOrPlayground = false;
+            return;
+        }
+
+        if (_playgroundFocused)
+        {
+            _isCurrentTargetChatOrPlayground = true;
+            return;
+        }
+
+        string proc = _currentForegroundProcess;
+        if (proc.Equals("qtype", StringComparison.OrdinalIgnoreCase))
+        {
+            // Inside qtype Settings outside the Playground box (e.g. Add Process input), never hijack Enter.
+            _isCurrentTargetChatOrPlayground = false;
+            return;
+        }
+
+        _isCurrentTargetChatOrPlayground = _protoSendGuardEverywhere || ChatAppProcesses.Contains(proc);
     }
 
     public void ReloadPersonalModels() => _engine.ReloadPersonalOverlays();
@@ -345,22 +591,400 @@ public sealed class TypingCoordinator : IDisposable
         string word = chosen.Word;
         bool needLeadingSpace = parsed.Prefix.Length == 0 && TextSession.NeedsLeadingSpaceBeforeNextWord(parsed.TextBefore);
         string toInsert = (needLeadingSpace ? " " : "") + word + " ";
-        int backspaces = parsed.Prefix.Length;
+        int backspaces = StringFolding.CountBackspaceUnits(parsed.Prefix);
 
-        _session.ApplyReplacementToBuffer(backspaces, toInsert);
+        _session.ApplyReplacementToBuffer(parsed.Prefix.Length, toInsert);
         _session.ClearAutoFix();
         _selectedIndex = 0;
-        // Arm auto-space snap-back so typing punctuation right after accepting
-        // replaces the inserted space instead of producing "word ,", and hitting
-        // Space out of habit does not produce a double space.
         _autoSpacePending = _smartAutoSpaceSnap;
 
         Win32Interop.SendTextReplacement(backspaces, toInsert, releaseAltFirst);
         SuggestionAccepted?.Invoke(word, index, false);
 
+        ValidateActiveLookback();
         SchedulePrediction();
         _caretTracker.RequestProbe(includeContextSync: false);
     }
+
+    // ---------------- Prototype 1: Lookback Retroactive Fix & Keep ----------------
+
+    public void ApplyLookbackFix(int candidateIndex = 0, bool releaseAltFirst = false)
+    {
+        if (_activeLookback is not { } lb || candidateIndex < 0 || candidateIndex >= lb.Candidates.Count)
+            return;
+
+        if (!TryLocateLookbackInBuffer(lb, out int wordStart, out string trailingAfter))
+        {
+            ClearActiveLookback();
+            return;
+        }
+
+        string replacementWord = lb.Candidates[candidateIndex].Word;
+        int deleteStrLen = lb.OriginalWord.Length + trailingAfter.Length;
+        int backspaces = StringFolding.CountBackspaceUnits(lb.OriginalWord) +
+                         StringFolding.CountBackspaceUnits(trailingAfter);
+        string reinsert = replacementWord + trailingAfter;
+
+        _session.ApplyReplacementToBuffer(deleteStrLen, reinsert);
+        _session.ClearAutoFix();
+        ClearActiveLookback();
+
+        Win32Interop.SendChunkedTextReplacement(backspaces, reinsert, releaseAltFirst);
+
+        if (_protoAudioTick)
+            SoftTickPlayer.PlayAutoFixPip();
+
+        FeedbackToastRequested?.Invoke(new FeedbackToastEvent(
+            "FIXED",
+            $"{lb.OriginalWord} -> {replacementWord}",
+            trailingAfter.Trim().Length > 0 ? "retroactive lookback" : "fixed in place",
+            IsPositive: true));
+
+        SchedulePrediction();
+        _caretTracker.RequestProbe(includeContextSync: false);
+    }
+
+    public void LearnActiveLookbackWord(bool releaseAltFirst = false)
+    {
+        if (_activeLookback is not { } lb)
+            return;
+
+        if (releaseAltFirst)
+            Win32Interop.MaskAltMenuActivation(releaseAlt: true);
+
+        string word = lb.OriginalWord;
+        ClearActiveLookback();
+        LearnPersonalWord(word);
+
+        if (_protoAudioTick)
+            SoftTickPlayer.PlayAutoFixPip();
+
+        FeedbackToastRequested?.Invoke(new FeedbackToastEvent(
+            "LEARNED",
+            word,
+            "saved to personal words",
+            IsPositive: true));
+    }
+
+    public void DismissLookback() => ClearActiveLookback();
+
+    private void SetActiveLookback(LookbackTypoState state)
+    {
+        _activeLookback = state;
+        _lookbackActive = true;
+        _lookbackHasFix = state.HasFix;
+        LookbackChanged?.Invoke(state);
+    }
+
+    private void ClearActiveLookback()
+    {
+        bool had = _activeLookback is not null || _lookbackActive;
+        _activeLookback = null;
+        _lookbackActive = false;
+        _lookbackHasFix = false;
+        if (had) LookbackChanged?.Invoke(null);
+    }
+
+    private bool TryLocateLookbackInBuffer(LookbackTypoState lb, out int wordStart, out string trailingAfter)
+    {
+        wordStart = -1;
+        trailingAfter = "";
+        string buf = _session.BufferText;
+        if (string.IsNullOrEmpty(buf) || buf.Length < lb.OriginalWord.Length)
+            return false;
+
+        int idx = -1;
+        if (lb.BufferWordStart >= 0 &&
+            lb.BufferWordStart + lb.OriginalWord.Length <= buf.Length &&
+            buf.AsSpan(lb.BufferWordStart, lb.OriginalWord.Length).SequenceEqual(lb.OriginalWord))
+        {
+            idx = lb.BufferWordStart;
+        }
+        else
+        {
+            // Fallback if TrimIfLong shifted indices earlier in a long paragraph.
+            int searchFrom = Math.Max(0, buf.Length - lb.OriginalWord.Length - MaxLookbackTrailingChars);
+            idx = buf.LastIndexOf(lb.OriginalWord, buf.Length - 1, buf.Length - searchFrom, StringComparison.Ordinal);
+        }
+
+        if (idx < 0) return false;
+
+        string tail = buf[(idx + lb.OriginalWord.Length)..];
+        if (tail.Length > MaxLookbackTrailingChars || tail.Contains('\n') || tail.Contains('\t'))
+            return false;
+
+        wordStart = idx;
+        trailingAfter = tail;
+        return true;
+    }
+
+    private void ValidateActiveLookback()
+    {
+        if (_activeLookback is not { } lb) return;
+        if ((DateTime.UtcNow - lb.UtcCreated) > TimeSpan.FromSeconds(16) ||
+            !TryLocateLookbackInBuffer(lb, out int start, out string tail))
+        {
+            ClearActiveLookback();
+            return;
+        }
+
+        if (start != lb.BufferWordStart || tail.Length != lb.CharsTypedAfter)
+        {
+            _activeLookback = lb with { BufferWordStart = start, CharsTypedAfter = tail.Length };
+            LookbackChanged?.Invoke(_activeLookback);
+        }
+    }
+
+    // ---------------- Prototype 3: Whole-Draft Scan & Chat Send Guard ----------------
+
+    public void TriggerManualDraftScan()
+    {
+        if (_paused || _isPassword) return;
+        _idleDraftScanTimer.Stop();
+
+        string draft = _session.BufferText;
+        if (string.IsNullOrWhiteSpace(draft))
+        {
+            string? uiaText = CaretAndContextTracker.TryReadFocusedDraftBeforeCaret(600);
+            if (!string.IsNullOrWhiteSpace(uiaText))
+            {
+                _session.SetBufferFromExternalContext(uiaText);
+                draft = _session.BufferText;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(draft))
+        {
+            FeedbackToastRequested?.Invoke(new FeedbackToastEvent(
+                "DRAFT CHECK",
+                "Empty draft",
+                "Type or click into text first",
+                IsPositive: true));
+            return;
+        }
+
+        var issues = _engine.ScanDraft(draft, includeTrailingPartialWord: true);
+        if (issues.Count == 0)
+        {
+            CloseDraftReview();
+            FeedbackToastRequested?.Invoke(new FeedbackToastEvent(
+                "DRAFT CLEAN",
+                "0 typos found",
+                "EN + CS + personal checked",
+                IsPositive: true));
+            return;
+        }
+
+        ClearActiveLookback();
+        DismissRequested?.Invoke();
+        OpenDraftReview(new DraftReviewState(draft, issues, TriggeredBySendGuard: false));
+    }
+
+    private void OnIdleDraftTimerFired()
+    {
+        if (!_protoDraftReview || !_protoDraftIdleScan || _paused || _isPassword || _isExcludedApp || _draftReviewVisible)
+            return;
+
+        string draft = _session.BufferText;
+        if (string.IsNullOrWhiteSpace(draft) || draft.Length < 12 || draft == _idleScannedSnapshot || draft == _reviewedDraftSnapshot)
+            return;
+
+        // Require at least 2 spaces (3+ words) before popping an unsolicited idle draft summary.
+        int spaces = 0;
+        foreach (char c in draft)
+        {
+            if (c == ' ') spaces++;
+        }
+        if (spaces < 2) return;
+
+        _idleScannedSnapshot = draft;
+        var issues = _engine.ScanDraft(draft, includeTrailingPartialWord: true);
+        if (issues.Count > 0)
+        {
+            ClearActiveLookback();
+            OpenDraftReview(new DraftReviewState(draft, issues, TriggeredBySendGuard: false));
+        }
+    }
+
+    private void OpenSendGuardReview()
+    {
+        string draft = _session.BufferText;
+        var issues = _engine.ScanDraft(draft, includeTrailingPartialWord: true);
+        if (issues.Count == 0)
+        {
+            // False alarm race: let the Enter go straight through.
+            _draftHasUnreviewedTypos = false;
+            _session.Clear();
+            Win32Interop.SendReturnKey();
+            return;
+        }
+
+        ClearActiveLookback();
+        DismissRequested?.Invoke();
+        OpenDraftReview(new DraftReviewState(draft, issues, TriggeredBySendGuard: true));
+    }
+
+    private void OpenDraftReview(DraftReviewState state)
+    {
+        _activeDraftReview = state;
+        _draftReviewVisible = true;
+        _draftIssueCount = state.Issues.Count;
+        DraftReviewChanged?.Invoke(state);
+        _caretTracker.RequestProbe(includeContextSync: false);
+    }
+
+    public void CloseDraftReview(bool markReviewed = false)
+    {
+        if (markReviewed)
+        {
+            _reviewedDraftSnapshot = _session.BufferText;
+            _draftHasUnreviewedTypos = false;
+        }
+
+        bool had = _activeDraftReview is not null || _draftReviewVisible;
+        _activeDraftReview = null;
+        _draftReviewVisible = false;
+        _draftIssueCount = 0;
+        if (had) DraftReviewChanged?.Invoke(null);
+    }
+
+    public void SendDraftAnywayFromGuard()
+    {
+        CloseDraftReview(markReviewed: true);
+        ClearActiveLookback();
+        _session.Clear();
+        ClearVolatileFlags();
+        DismissRequested?.Invoke();
+        Win32Interop.SendReturnKey();
+    }
+
+    public void AcceptAllDraftFixes(bool releaseAltFirst = false)
+    {
+        if (_activeDraftReview is not { } state)
+            return;
+
+        string currentBuf = _session.BufferText;
+        if (!currentBuf.EndsWith(state.DraftText, StringComparison.Ordinal))
+        {
+            // Buffer changed underneath; rescan fresh.
+            var fresh = _engine.ScanDraft(currentBuf, includeTrailingPartialWord: true);
+            state = new DraftReviewState(currentBuf, fresh, state.TriggeredBySendGuard);
+        }
+
+        var (backspaces, replacementTail, fixedCount) = TypoInspector.BuildDraftReplacement(state.DraftText, state.Issues);
+        if (fixedCount <= 0)
+        {
+            CloseDraftReview(markReviewed: true);
+            return;
+        }
+
+        int firstStart = state.Issues
+            .Where(x => !string.IsNullOrEmpty(x.TopFix) && x.TopFix != x.OriginalWord)
+            .Min(x => x.StartIndex);
+        int deleteStrChars = state.DraftText.Length - firstStart;
+
+        _session.ApplyReplacementToBuffer(deleteStrChars, replacementTail);
+        _session.ClearAutoFix();
+        CloseDraftReview(markReviewed: true);
+        ClearActiveLookback();
+
+        Win32Interop.SendChunkedTextReplacement(backspaces, replacementTail, releaseAltFirst);
+
+        if (_protoAudioTick)
+            SoftTickPlayer.PlayAutoFixPip();
+
+        FeedbackToastRequested?.Invoke(new FeedbackToastEvent(
+            "DRAFT FIXED",
+            fixedCount == 1 ? "Fixed 1 typo" : $"Fixed {fixedCount} typos",
+            state.TriggeredBySendGuard ? "Press Enter to send" : "Updated in place",
+            IsPositive: true));
+
+        SchedulePrediction();
+        _caretTracker.RequestProbe(includeContextSync: false);
+    }
+
+    public void AcceptSingleDraftFix(int issueIndex, int candidateIndex = 0, bool releaseAltFirst = false)
+    {
+        if (_activeDraftReview is not { } state || issueIndex < 0 || issueIndex >= state.Issues.Count)
+            return;
+
+        var targetIssue = state.Issues[issueIndex];
+        if (candidateIndex < 0 || candidateIndex >= targetIssue.Candidates.Count)
+            return;
+
+        string chosenWord = targetIssue.Candidates[candidateIndex].Word;
+        string currentBuf = _session.BufferText;
+        if (!currentBuf.EndsWith(state.DraftText, StringComparison.Ordinal))
+        {
+            CloseDraftReview();
+            return;
+        }
+
+        var singleList = new[] { targetIssue };
+        var (backspaces, replacementTail, fixedCount) = TypoInspector.BuildDraftReplacement(
+            state.DraftText,
+            singleList,
+            _ => chosenWord);
+
+        if (fixedCount <= 0) return;
+
+        int deleteStrChars = state.DraftText.Length - targetIssue.StartIndex;
+        _session.ApplyReplacementToBuffer(deleteStrChars, replacementTail);
+        _session.ClearAutoFix();
+
+        Win32Interop.SendChunkedTextReplacement(backspaces, replacementTail, releaseAltFirst);
+
+        if (_protoAudioTick)
+            SoftTickPlayer.PlayAutoFixPip();
+
+        string updatedDraft = _session.BufferText;
+        var remaining = _engine.ScanDraft(updatedDraft, includeTrailingPartialWord: true);
+        if (remaining.Count == 0)
+        {
+            CloseDraftReview(markReviewed: true);
+            FeedbackToastRequested?.Invoke(new FeedbackToastEvent(
+                "DRAFT CLEAN",
+                $"{targetIssue.OriginalWord} -> {chosenWord}",
+                state.TriggeredBySendGuard ? "Press Enter to send" : "All typos resolved",
+                IsPositive: true));
+        }
+        else
+        {
+            OpenDraftReview(new DraftReviewState(updatedDraft, remaining, state.TriggeredBySendGuard));
+        }
+
+        SchedulePrediction();
+    }
+
+    public void KeepDraftIssueWord(int issueIndex, bool releaseAltFirst = false)
+    {
+        if (_activeDraftReview is not { } state || issueIndex < 0 || issueIndex >= state.Issues.Count)
+            return;
+
+        if (releaseAltFirst)
+            Win32Interop.MaskAltMenuActivation(releaseAlt: true);
+
+        string word = state.Issues[issueIndex].OriginalWord;
+        LearnPersonalWord(word);
+
+        string updatedDraft = _session.BufferText;
+        var remaining = _engine.ScanDraft(updatedDraft, includeTrailingPartialWord: true);
+        if (remaining.Count == 0)
+        {
+            CloseDraftReview(markReviewed: true);
+            FeedbackToastRequested?.Invoke(new FeedbackToastEvent(
+                "LEARNED",
+                word,
+                "Draft is now clean",
+                IsPositive: true));
+        }
+        else
+        {
+            OpenDraftReview(new DraftReviewState(updatedDraft, remaining, state.TriggeredBySendGuard));
+        }
+    }
+
+    // ---------------- Low-Level Keyboard & Mouse Hooks ----------------
 
     private IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
@@ -455,6 +1079,14 @@ public sealed class TypingCoordinator : IDisposable
             return (IntPtr)1;
         }
 
+        // Prototype 3 manual Whole-Draft Typo Scan shortcut: Ctrl+Shift+K.
+        if (vk == (uint)'K' && ctrl && shift && !alt && !win)
+        {
+            SwallowKey(vk);
+            _dispatcher.BeginInvoke(TriggerManualDraftScan);
+            return (IntPtr)1;
+        }
+
         if (_paused || _isPassword || _isExcludedApp || win)
             return Win32Interop.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
 
@@ -466,7 +1098,85 @@ public sealed class TypingCoordinator : IDisposable
             return (IntPtr)1;
         }
 
-        // Intercept Tab when an actionable suggestion is visible.
+        // ---------------- Prototype 3 Active Draft Review / Send Guard Controls ----------------
+        if (_draftReviewVisible)
+        {
+            // Tab fixes all fixable typos in the draft at once.
+            if (vk == Win32Interop.VK_TAB && !ctrl && !alt && !shift)
+            {
+                SwallowKey(vk);
+                _dispatcher.BeginInvoke(() => AcceptAllDraftFixes(releaseAltFirst: false));
+                return (IntPtr)1;
+            }
+
+            // Second Enter while Draft Review / Send Guard is open sends the message as-is immediately.
+            if (vk == Win32Interop.VK_RETURN && !ctrl && !alt && !shift)
+            {
+                SwallowKey(vk);
+                _dispatcher.BeginInvoke(SendDraftAnywayFromGuard);
+                return (IntPtr)1;
+            }
+
+            // Alt+1..8 applies single typo fix #1..#8 (excluding Ctrl so Czech AltGr stays intact).
+            if (alt && !ctrl && !shift && vk is >= 0x31 and <= 0x38)
+            {
+                int idx = (int)(vk - 0x31);
+                if (idx < _draftIssueCount)
+                {
+                    SwallowKey(vk);
+                    _dispatcher.BeginInvoke(() => AcceptSingleDraftFix(idx, 0, releaseAltFirst: true));
+                    return (IntPtr)1;
+                }
+            }
+
+            // Alt+L learns/keeps the first listed word as legitimate personal vocabulary.
+            if (alt && !ctrl && !shift && vk == (uint)'L')
+            {
+                SwallowKey(vk);
+                _dispatcher.BeginInvoke(() => KeepDraftIssueWord(0, releaseAltFirst: true));
+                return (IntPtr)1;
+            }
+
+            // Esc dismisses Draft Review and marks the current draft reviewed.
+            if (vk == Win32Interop.VK_ESCAPE && !ctrl && !alt && !shift)
+            {
+                SwallowKey(vk);
+                _draftReviewVisible = false;
+                _dispatcher.BeginInvoke(() => CloseDraftReview(markReviewed: true));
+                return (IntPtr)1;
+            }
+        }
+
+        // ---------------- Prototype 1 Lookback Retroactive Hotkeys ----------------
+        if (_lookbackActive && alt && !ctrl && !shift)
+        {
+            // Alt+Backspace reaches back across trailing words and fixes the flagged typo in place.
+            if (vk == Win32Interop.VK_BACK && _lookbackHasFix)
+            {
+                SwallowKey(vk);
+                _dispatcher.BeginInvoke(() => ApplyLookbackFix(0, releaseAltFirst: true));
+                return (IntPtr)1;
+            }
+
+            // Alt+L adds the flagged word to personal-overrides.json so it never flags again.
+            if (vk == (uint)'L')
+            {
+                SwallowKey(vk);
+                _dispatcher.BeginInvoke(() => LearnActiveLookbackWord(releaseAltFirst: true));
+                return (IntPtr)1;
+            }
+        }
+
+        // ---------------- Prototype 3 Enter-to-Send Guard in Chat Apps & Playground ----------------
+        if (vk == Win32Interop.VK_RETURN && !ctrl && !alt && !shift &&
+            _protoChatSendGuard && _isCurrentTargetChatOrPlayground && _draftHasUnreviewedTypos)
+        {
+            SwallowKey(vk);
+            _dispatcher.BeginInvoke(OpenSendGuardReview);
+            return (IntPtr)1;
+        }
+
+        // Intercept Tab when an actionable live autocomplete or quick emoji suggestion is visible.
         if (vk == Win32Interop.VK_TAB && !ctrl && !alt && !shift && _overlayVisible && _hasActionableTop)
         {
             SwallowKey(vk);
@@ -505,14 +1215,19 @@ public sealed class TypingCoordinator : IDisposable
             }
         }
 
-        // Escape dismisses the visible suggestion popup cleanly without closing target dialogs.
-        if (vk == Win32Interop.VK_ESCAPE && !ctrl && !alt && !shift && _overlayVisible)
+        // Escape dismisses any visible suggestion or lookback popup cleanly without closing target dialogs.
+        if (vk == Win32Interop.VK_ESCAPE && !ctrl && !alt && !shift && (_overlayVisible || _lookbackActive))
         {
             SwallowKey(vk);
             _emojiMode = false;
             _overlayVisible = false;
+            _lookbackActive = false;
             _autoSpacePending = false;
-            _dispatcher.BeginInvoke(() => DismissRequested?.Invoke());
+            _dispatcher.BeginInvoke(() =>
+            {
+                ClearActiveLookback();
+                DismissRequested?.Invoke();
+            });
             return (IntPtr)1;
         }
 
@@ -535,8 +1250,6 @@ public sealed class TypingCoordinator : IDisposable
                 if (!punctDead && punctText.Length == 1 && TextSession.IsAutoSpaceSnapPunctuation(punctText[0]))
                 {
                     char punct = punctText[0];
-                    // Re-arm synchronously inside the hook so a rapid "," + "Space" or "..." burst
-                    // sees the pending trailing space before the dispatched SendInput runs.
                     _autoSpacePending = TextSession.AutoSpaceSnapKeepsTrailingSpace(punct) && _smartAutoSpaceSnap;
                     SwallowKey(vk);
                     _dispatcher.BeginInvoke(() => PerformAutoSpacePunctuationSnap(punct));
@@ -545,8 +1258,9 @@ public sealed class TypingCoordinator : IDisposable
             }
         }
 
-        // Optional confidence-gated Space auto-fix (with 1-Backspace instant undo).
-        if (vk == Win32Interop.VK_SPACE && !ctrl && !alt && !shift && _autoFixOnSpace && _spaceAutoFixPending)
+        // Prototype 2 (Two-Tier Space Auto-Fix) or standard Space Auto-Fix, with 1-Backspace instant undo.
+        if (vk == Win32Interop.VK_SPACE && !ctrl && !alt && !shift &&
+            (_protoTwoTierAutoFix || _autoFixOnSpace) && _spaceAutoFixPending)
         {
             SwallowKey(vk);
             _spaceAutoFixPending = false;
@@ -582,6 +1296,9 @@ public sealed class TypingCoordinator : IDisposable
         Win32Interop.VK_MENU or Win32Interop.VK_LMENU or Win32Interop.VK_RMENU or
         Win32Interop.VK_CAPITAL or Win32Interop.VK_LWIN or Win32Interop.VK_RWIN;
 
+    private static bool IsWordCommitBoundary(char c) =>
+        char.IsWhiteSpace(c) || c is ',' or '.' or ';' or '!' or '?' or ':' or ')' or ']' or '}';
+
     private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
         if (nCode >= 0 && !_paused)
@@ -611,7 +1328,12 @@ public sealed class TypingCoordinator : IDisposable
         if (_isPointInsideOverlay?.Invoke(screenPxX, screenPxY) == true)
             return;
 
+        _idleDraftScanTimer.Stop();
         _session.Clear();
+        _reviewedDraftSnapshot = "";
+        _idleScannedSnapshot = "";
+        ClearActiveLookback();
+        CloseDraftReview();
         _selectedIndex = 0;
         ClearVolatileFlags();
         DismissRequested?.Invoke();
@@ -624,11 +1346,10 @@ public sealed class TypingCoordinator : IDisposable
         string replacement = keepSpace ? $"{punct} " : punct.ToString();
         _session.ApplyReplacementToBuffer(deleteChars: 1, insertedText: replacement);
         _selectedIndex = 0;
-        // Keep _autoSpacePending armed when a trailing space remains so a reflexive Space
-        // tap is swallowed and chained punctuation ("...", "?!") continues snapping cleanly.
         _autoSpacePending = keepSpace && _smartAutoSpaceSnap;
 
         Win32Interop.SendTextReplacement(backspaces: 1, text: replacement, releaseAltFirst: false);
+        ValidateActiveLookback();
         SchedulePrediction();
         _caretTracker.RequestProbe(includeContextSync: false);
     }
@@ -643,7 +1364,12 @@ public sealed class TypingCoordinator : IDisposable
             _lastForegroundHwnd = fg;
             string fgProc = Win32Interop.GetForegroundProcessName(fg);
             RefreshForegroundExclusion(fgProc);
+            _idleDraftScanTimer.Stop();
             _session.Clear();
+            _reviewedDraftSnapshot = "";
+            _idleScannedSnapshot = "";
+            ClearActiveLookback();
+            CloseDraftReview();
             _engine.ResetNeuralCaches();
             _selectedIndex = 0;
             _autoSpacePending = false;
@@ -652,18 +1378,25 @@ public sealed class TypingCoordinator : IDisposable
 
         if (_isExcludedApp) return;
 
+        if (_draftReviewVisible)
+            CloseDraftReview();
+
         if (ctrl && !alt)
         {
             if (vk == Win32Interop.VK_BACK)
             {
                 _session.OnDeletePreviousWord();
                 _selectedIndex = 0;
+                ValidateActiveLookback();
                 SchedulePrediction();
                 _caretTracker.RequestProbe(includeContextSync: false);
             }
             else if (vk is (uint)'A' or (uint)'V' or (uint)'X' or (uint)'Z' or (uint)'Y')
             {
+                _idleDraftScanTimer.Stop();
                 _session.Clear();
+                ClearActiveLookback();
+                CloseDraftReview();
                 _selectedIndex = 0;
                 ClearVolatileFlags();
                 DismissRequested?.Invoke();
@@ -682,12 +1415,19 @@ public sealed class TypingCoordinator : IDisposable
             case Win32Interop.VK_BACK:
                 _session.OnBackspace();
                 _selectedIndex = 0;
+                ValidateActiveLookback();
+                RestartIdleDraftTimer();
                 SchedulePrediction();
                 _caretTracker.RequestProbe(includeContextSync: false);
                 return;
 
             case Win32Interop.VK_RETURN:
-                _session.AppendChar('\n');
+                _idleDraftScanTimer.Stop();
+                _session.Clear();
+                _reviewedDraftSnapshot = "";
+                _idleScannedSnapshot = "";
+                ClearActiveLookback();
+                CloseDraftReview();
                 _selectedIndex = 0;
                 ClearVolatileFlags();
                 DismissRequested?.Invoke();
@@ -703,7 +1443,10 @@ public sealed class TypingCoordinator : IDisposable
             case Win32Interop.VK_PRIOR:
             case Win32Interop.VK_NEXT:
             case Win32Interop.VK_DELETE:
+                _idleDraftScanTimer.Stop();
                 _session.Clear();
+                ClearActiveLookback();
+                CloseDraftReview();
                 _selectedIndex = 0;
                 ClearVolatileFlags();
                 DismissRequested?.Invoke();
@@ -712,6 +1455,7 @@ public sealed class TypingCoordinator : IDisposable
 
             case Win32Interop.VK_TAB:
                 _session.AppendChar('\t');
+                ClearActiveLookback();
                 _selectedIndex = 0;
                 DismissRequested?.Invoke();
                 return;
@@ -729,11 +1473,87 @@ public sealed class TypingCoordinator : IDisposable
             char first = translated[0];
             if (first < 0x20) return;
 
+            ParsedContext? committedBefore = null;
+            if (IsWordCommitBoundary(first))
+            {
+                var before = _session.ParseCurrent();
+                if (before.Prefix.Length >= 3)
+                    committedBefore = before;
+            }
+
             _session.AppendTypedText(translated);
             _selectedIndex = 0;
+            ValidateActiveLookback();
+            RestartIdleDraftTimer();
+
+            if (committedBefore is { } cb)
+                InspectCommittedWordAsync(cb);
+
             SchedulePrediction();
             _caretTracker.RequestProbe(includeContextSync: false);
         }
+    }
+
+    private void RestartIdleDraftTimer()
+    {
+        _idleDraftScanTimer.Stop();
+        if (_protoDraftReview && _protoDraftIdleScan)
+            _idleDraftScanTimer.Start();
+    }
+
+    private void InspectCommittedWordAsync(ParsedContext committed)
+    {
+        if (!_protoLookbackWhisper && !_protoCaretPulse && !_protoAudioTick)
+            return;
+
+        string word = committed.Prefix;
+        int wordStart = committed.ReplaceStart;
+        bool isTech = committed.IsTechnical;
+        var ctx = new PredictionContext
+        {
+            Prev = committed.Prev,
+            Prev2 = committed.Prev2,
+            Recent = committed.Recent,
+            Start = committed.Start,
+            TextBefore = committed.TextBefore,
+        };
+
+        _ = Task.Run(() =>
+        {
+            var res = _engine.InspectFinishedWord(word, ctx, isTech);
+            if (!res.IsFlagged) return;
+
+            _dispatcher.BeginInvoke(() =>
+            {
+                if (_paused || _isPassword || _isExcludedApp) return;
+
+                if (_protoAudioTick)
+                    SoftTickPlayer.PlayUnknownWordTick();
+
+                if (_protoCaretPulse)
+                    UnknownWordCommitted?.Invoke(res);
+
+                if (_protoLookbackWhisper)
+                {
+                    var probeState = new LookbackTypoState(
+                        word,
+                        res.Status,
+                        res.Candidates,
+                        wordStart,
+                        CharsTypedAfter: 1,
+                        DateTime.UtcNow);
+
+                    if (TryLocateLookbackInBuffer(probeState, out int actualStart, out string tail))
+                    {
+                        SetActiveLookback(probeState with
+                        {
+                            BufferWordStart = actualStart,
+                            CharsTypedAfter = tail.Length,
+                        });
+                    }
+                }
+            });
+        });
     }
 
     private void PerformSpaceAutoFix()
@@ -752,13 +1572,25 @@ public sealed class TypingCoordinator : IDisposable
         }
 
         string inserted = replacement + " ";
+        int backspaces = StringFolding.CountBackspaceUnits(original);
         _session.ApplyReplacementToBuffer(original.Length, inserted);
         _session.RecordAutoFix(original, replacement, ' ');
         _undoAutoFixPending = true;
         _selectedIndex = 0;
 
-        Win32Interop.SendTextReplacement(original.Length, inserted, releaseAltFirst: false);
+        Win32Interop.SendTextReplacement(backspaces, inserted, releaseAltFirst: false);
         SuggestionAccepted?.Invoke(replacement, 0, true);
+
+        if (_protoAudioTick)
+            SoftTickPlayer.PlayAutoFixPip();
+
+        FeedbackToastRequested?.Invoke(new FeedbackToastEvent(
+            "AUTO-FIXED",
+            $"{original} -> {replacement}",
+            "Backspace to undo",
+            IsPositive: true));
+
+        ValidateActiveLookback();
         SchedulePrediction();
         _caretTracker.RequestProbe(includeContextSync: false);
     }
@@ -770,12 +1602,33 @@ public sealed class TypingCoordinator : IDisposable
         _undoAutoFixPending = false;
         if (rec is null) return;
 
-        int backspaces = rec.ReplacedWord.Length + 1;
+        int deleteStrLen = rec.ReplacedWord.Length + 1;
+        int backspaces = StringFolding.CountBackspaceUnits(rec.ReplacedWord) + 1;
         string restore = rec.OriginalWord + rec.SeparatorChar;
-        _session.ApplyReplacementToBuffer(backspaces, restore);
+        _session.ApplyReplacementToBuffer(deleteStrLen, restore);
+        _suppressedAutoFixWords.Add(rec.OriginalWord);
 
         Win32Interop.SendTextReplacement(backspaces, restore, releaseAltFirst: false);
         AutoFixReverted?.Invoke(rec.OriginalWord);
+
+        FeedbackToastRequested?.Invoke(new FeedbackToastEvent(
+            "REVERTED",
+            rec.OriginalWord,
+            _protoLookbackWhisper ? "Alt+L to save word" : "kept original",
+            IsPositive: false));
+
+        if (_protoLookbackWhisper)
+        {
+            int wordStart = Math.Max(0, _session.BufferText.Length - restore.Length);
+            SetActiveLookback(new LookbackTypoState(
+                rec.OriginalWord,
+                WordCheckStatus.UnknownNoCandidate,
+                [],
+                wordStart,
+                CharsTypedAfter: 1,
+                DateTime.UtcNow));
+        }
+
         SchedulePrediction();
     }
 
@@ -787,7 +1640,10 @@ public sealed class TypingCoordinator : IDisposable
         _isPassword = probe.IsPassword;
         if (probe.IsPassword || _isExcludedApp)
         {
+            _idleDraftScanTimer.Stop();
             _session.Clear();
+            ClearActiveLookback();
+            CloseDraftReview();
             ClearVolatileFlags();
             DismissRequested?.Invoke();
             return;
@@ -806,7 +1662,12 @@ public sealed class TypingCoordinator : IDisposable
     {
         if (_paused || _isPassword || _isExcludedApp || _emojiMode) return;
         var parsed = _session.ParseCurrent();
+        string fullBuffer = _session.BufferText;
+        string reviewedSnap = _reviewedDraftSnapshot;
         int limit = _predictionLimit;
+        bool useTwoTier = _protoTwoTierAutoFix;
+        bool useLegacyAutoFix = _autoFixOnSpace;
+        bool checkDraft = _protoChatSendGuard || _protoDraftReview;
         long gen = Interlocked.Increment(ref _predictGeneration);
 
         _ = Task.Run(() =>
@@ -816,8 +1677,43 @@ public sealed class TypingCoordinator : IDisposable
             if (Volatile.Read(ref _predictGeneration) != gen) return;
 
             ScoredSuggestion fixCandidate = default;
-            bool canAutoFix = _autoFixOnSpace && _engine.TryAutoFixOnSpace(snap, out fixCandidate);
+            bool canAutoFix = false;
+
+            if (useTwoTier)
+            {
+                if (!parsed.IsTechnical &&
+                    parsed.Prefix.Length >= 2 &&
+                    !_suppressedAutoFixWords.Contains(parsed.Prefix))
+                {
+                    var ctx = new PredictionContext
+                    {
+                        Prev = parsed.Prev,
+                        Prev2 = parsed.Prev2,
+                        Recent = parsed.Recent,
+                        Start = parsed.Start,
+                        TextBefore = parsed.TextBefore,
+                    };
+                    var check = _engine.InspectFinishedWord(parsed.Prefix, ctx, parsed.IsTechnical);
+                    if (check.Status == WordCheckStatus.TypoAutoFixTier1 && check.TopFix is string tf)
+                    {
+                        fixCandidate = new ScoredSuggestion(tf, 1.0, check.Candidates[0].Confidence, true, false);
+                        canAutoFix = true;
+                    }
+                }
+            }
+            else if (useLegacyAutoFix)
+            {
+                canAutoFix = _engine.TryAutoFixOnSpace(snap, out fixCandidate);
+            }
+
             if (canAutoFix) _pendingSpaceFix = fixCandidate;
+
+            bool hasDraftTypos = false;
+            if (checkDraft && !string.IsNullOrWhiteSpace(fullBuffer) && fullBuffer != reviewedSnap)
+            {
+                var draftIssues = _engine.ScanDraft(fullBuffer, includeTrailingPartialWord: true);
+                hasDraftTypos = draftIssues.Count > 0;
+            }
 
             _dispatcher.BeginInvoke(() =>
             {
@@ -825,6 +1721,7 @@ public sealed class TypingCoordinator : IDisposable
                 _currentSnapshot = snap;
                 if (_selectedIndex >= snap.Items.Count) _selectedIndex = 0;
                 _spaceAutoFixPending = canAutoFix;
+                _draftHasUnreviewedTypos = hasDraftTypos;
                 UpdateVolatileFlags();
                 SnapshotUpdated?.Invoke(snap);
             });
@@ -841,7 +1738,7 @@ public sealed class TypingCoordinator : IDisposable
                  ? !string.Equals(snap.Items[0].Word, snap.Prefix, StringComparison.Ordinal)
                  : snap.HasPreviousWord));
         _undoAutoFixPending = _session.CanUndoAutoFix(TimeSpan.FromSeconds(4.5));
-        if (!_autoFixOnSpace) _spaceAutoFixPending = false;
+        if (!_autoFixOnSpace && !_protoTwoTierAutoFix) _spaceAutoFixPending = false;
     }
 
     private void ClearVolatileFlags()
@@ -853,6 +1750,7 @@ public sealed class TypingCoordinator : IDisposable
         _spaceAutoFixPending = false;
         _undoAutoFixPending = false;
         _autoSpacePending = false;
+        _draftHasUnreviewedTypos = false;
         _overlayVisible = false;
     }
 
@@ -860,6 +1758,7 @@ public sealed class TypingCoordinator : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _idleDraftScanTimer.Stop();
         if (_kbdHook != IntPtr.Zero)
         {
             Win32Interop.UnhookWindowsHookEx(_kbdHook);

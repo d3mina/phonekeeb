@@ -24,6 +24,16 @@ public sealed class AppSettings
     public bool DockGhostIdle { get; set; } = true;
     public bool WhisperCompletions { get; set; } = true;
 
+    // 4 Typo & Spellcheck desktop prototypes
+    public bool ProtoLookbackWhisper { get; set; } = true;
+    public bool ProtoTwoTierAutoFix { get; set; } = false;
+    public bool ProtoDraftReview { get; set; } = true;
+    public bool ProtoDraftIdleScan { get; set; } = false;
+    public bool ProtoChatSendGuard { get; set; } = true;
+    public bool ProtoSendGuardEverywhere { get; set; } = false;
+    public bool ProtoCaretPulse { get; set; } = true;
+    public bool ProtoAudioTick { get; set; } = false;
+
     // Null before first initialization so upgrading an older settings.json still seeds defaults once;
     // an empty list [] stays empty if the user explicitly removes all excluded apps.
     public List<string>? ExcludedProcesses { get; set; }
