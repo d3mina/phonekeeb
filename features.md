@@ -46,10 +46,31 @@ research live in `gesture-keyboard-handoff.md`; sources are listed in
 
 ## Capitals
 
-- One extra full loop before returning (crossings 5 to 8): the same
-  letter, uppercase. This is the original 8pen mechanic and now the
-  only capitals mechanism. The one-shot shift tap was removed; its top
-  sector hosts the caret glide instead.
+Four complementary mechanisms handle uppercase while keeping casual
+lowercase as the default:
+
+- **Extra full loop (crossings 5 to 8):** one extra full loop before
+  returning to the center types the same letter in uppercase. This is
+  the original 8pen mechanic and works mid-stroke with zero taps.
+- **Suggestion chip vertical swipe-up (`>= 18 px`):** dragging upward
+  on any suggestion chip promotes its case and shows a live preview
+  with subtle upward lift and `--trail` accent highlight (`.swipe-cap`).
+  Lowercase chips become Title-cased (`"čau" -> "Čau"`, `"i'm" -> "I'm"`),
+  and already-capitalized chips promote to ALL-CAPS (`"Čau" -> "ČAU"`).
+  Dragging back below 18 px before lift cleanly reverts the preview.
+  Pointer capture stays active and async strip re-renders defer during
+  the drag.
+- **West-sector tap (`⇧`):** at word start, tapping W toggles one-shot
+  shift (drawn as an accent ring around `⇧`, with live uppercase glide
+  previews and capitalized next-word chips; disarms on the next letter,
+  chip tap, or second W tap). Mid-word (`currentWord` non-empty),
+  tapping W cycles the active word around the caret through
+  `lower -> Title -> UPPER -> lower` (`"čau" -> "Čau" -> "ČAU" -> "čau"`),
+  preserving gesture observations in `GestureWordBuffer`.
+- **Auto-capitalize sentences (`phonekeeb.autoCap`, off by default):**
+  an opt-in Settings checkbox (`#autoCap`, default `false`) that arms
+  one-shot shift at text start, after a newline, and after `. `, `! `,
+  or `? `. When off, the keyboard never auto-capitalizes.
 
 ## Cancel and correction
 
@@ -71,10 +92,11 @@ sections) or, in an unassigned sector, silence:
 - Right (E): backspace.
 - Bottom (S): enter.
 - Top (N): nothing on a tap; the sector hosts the caret glide.
-- Left (W): still reserved. The number and symbol layer it was held for
-  shipped as a corner button instead (see "Numbers and symbols pad"):
-  not everything deserves a gesture, and a grid is what a phone user
-  already knows.
+- Left (W): shift / case-cycle (`⇧`). At word start, toggles one-shot
+  uppercase for the next letter or chip. Mid-word, cycles the active
+  word's case (`lower -> Title -> UPPER -> lower`). The number and
+  symbol layer it was once held for shipped as a corner button instead
+  (see "Numbers and symbols pad").
 
 The E and S taps follow the 8VIM successor project's assignment. The
 original 8pen had no function taps.
@@ -307,13 +329,36 @@ weight to the glide targets the language model expects next.
   "dont" offers "don't", and gesture-typed "jeli" or "chceteli" matches
   "je-li" or "chcete-li". One mechanism serves all three. The display
   keeps the real spelling.
-- Typo tolerance and missing-space splits (upgraded 2026-11-30):
-  prefixes within one edit (substitution, adjacent 2-letter swap,
-  missing letter, or extra letter on 3+ typed letters; 2+ typed letters
-  overall) admit core-vocabulary candidates at a `0.005` multiplier via
-  a pluggable `options.typoScorer` hook (`defaultTypoScorer` /
-  `withinOneEditPrefix` exported from `engine/index.js`, keeping
-  `engine/prediction.js` DOM-free and input-method agnostic). Blocking 2-letter
+- Typo tolerance, continuous 8pen geometry channel, and missing-space
+  splits (upgraded 2026-11-30 and 2026-12-30): prefixes within one edit
+  (substitution, adjacent 2-letter swap, missing letter, or extra letter
+  on 3+ typed letters; 2+ typed letters overall) admit core-vocabulary
+  candidates via a pluggable `options.typoScorer` hook
+  (`defaultTypoScorer` / `withinOneEditPrefix` exported from
+  `engine/index.js`, keeping `engine/prediction.js` DOM-free and
+  input-method agnostic). On the 8pen wheel (`main.js`),
+  `gesture-channel.js` supplies a continuous wheel geometry scorer
+  (`createGestureTypoScorer` + `GestureWordBuffer`) outside `engine/`
+  that reads the per-stroke `commit.obs` emitted by `GestureDecoder`
+  (`entryMarginDeg`, `adjEntrySector`, `entryBias`, `commitMarginDeg`,
+  `commitBias`, `excursionMinusDeg`, `excursionPlusDeg`, `entryRadius`,
+  `minRadius`, `maxRadius`, `commitRadius`, `deadZoneRadius`,
+  `backtrack`, `gap`). Each observation maps to Gaussian boundary-tail
+  likelihood ratios (`commitSigmaDeg: 13`, `entrySigmaDeg: 13`,
+  radius-scaled and backtrack-widened, capped at `maxRatio: 0.95`) for
+  `+-1` crossing slips, correlated adjacent-sector entry slips, and
+  direction flips, while tightening the generic 1-edit fallback on clean
+  strokes (`cleanFallbackMult: 0.0015` vs `noisyFallbackMult: 0.005`)
+  and falling back to `defaultTypoScorer` whenever observations are
+  absent or misaligned. On held-out EN+CS OpenSubtitles words
+  (`tools/eval-gesture-channel.mjs`, `urza-layout`, `n = 1000`,
+  n-gram-only `NO_LM=1`), the continuous scorer lifts clean hit@1 by
+  `+1.70pp` EN / `+1.20pp` CS, 22-degree Gaussian-noise hit@1 by
+  `+2.80pp` EN / `+2.40pp` CS (slip-hit@1 `+20.43pp` EN / `+19.05pp` CS),
+  28-degree Gaussian-noise hit@1 by `+6.70pp` EN / `+4.00pp` CS
+  (slip-hit@1 `+25.71pp` EN / `+17.24pp` CS), targeted crossing-graze
+  hit@1 by `+19.10pp` EN / `+16.20pp` CS, and targeted entry-graze hit@1
+  by `+19.46pp` EN / `+15.36pp` CS. Blocking 2-letter
   to 1-letter extra-character deletions (`minExtraDelLen = 3`) prevents
   "am" from admitting "a" while preserving 2-letter substitution and
   swap repairs ("teh" -> "the", "dorby" -> "dobrý"). On prefixes of 4+
@@ -815,6 +860,24 @@ on combined en+cs statistics. Git history keeps them.
   another. The layout dropdown starts from the keyboard page's saved
   choice, read-only, like the cards page. "Reset progress" clears the
   current layout after a confirm.
+- **Word flow mode** (`Letters` | `Word flow` segmented toggle in the
+  header, added 2026-12-30): drills continuous multi-letter words
+  without lifting between letters while leaving single-letter Leitner
+  mode and `phonekeeb.game.v1` untouched. A 35-word EN/CS pool (2 to 4
+  letters, Czech diacritics folded to ASCII wheel strokes while keeping
+  display forms such as `že`) is scored dynamically per active layout
+  with `flowJoin()` from `layout.js` and unlocked in three tiers as
+  boxes fill: Tier 1 unlocks pure 2-to-3-letter figure-eight
+  (`through/counter`) words first (10 on `urza-layout`, 6 on
+  `qwerty-8pen`, 6 on `original-8pen`), Tier 2 adds 4-letter
+  figure-eight chains and smooth turns, and Tier 3 unlocks turns and
+  reversals. Multi-letter grading accepts continuous center-return
+  commits with clean mid-word resume, highlights per-letter progress
+  live, reports unbroken-flow passes or positional misses, and renders
+  multi-loop reveal cards and ghost traces via `wordCardSvg()` and
+  `wordStrokeData()` in `wheel-svg.js` (numbered loop badges,
+  center-transit connectors, start dot, arrowheads). Word-flow progress
+  persists per layout under `phonekeeb.game.words.v1`.
 
 ## Color themes
 
@@ -1058,6 +1121,8 @@ equivalent is UserDefaults. Key, values, default:
 - `phonekeeb.layout`: layout id, default `urza-layout`.
 - `phonekeeb.settingsOpen`: `1`/`0`, default closed.
 - `phonekeeb.sectorColors`: `1`/`0`, default on.
+- `phonekeeb.autoCap`: `1`/`0`, default off (auto-capitalize sentences
+  at text start, after newline, and after `. `, `! `, or `? `).
 - `phonekeeb.learn`: `1`/`0`, default on (learn from typing).
 - `phonekeeb.trigrams`: `1`/`0`, default on (download and use the
   trigram tables).
@@ -1153,6 +1218,9 @@ Tuned constants, one place to read them all:
 | Double-tap window | 350 ms |
 | Trail fade | 700 ms |
 | Capital loop | crossings 5 to 8 map to 1 to 4, uppercase |
+| Chip swipe-up case promotion | `>= 18 px` vertical drag up on a chip: lowercase -> Title, Title -> ALL-CAPS (`.swipe-cap`), reverts below 18 px |
+| West-sector tap (`⇧`) | word start: toggle one-shot shift; mid-word: cycle `lower -> Title -> UPPER -> lower` |
+| Auto-capitalize sentences | `phonekeeb.autoCap`, default off (`false`); arms shift at text start, after `\n`, and after `. `, `! `, `? ` |
 | Suggestions | at most 6 chips, two rows of 3; rank 1 bottom right, likelihood falls leftward then to the upper row |
 | Suggestion strip | 88 px tall (two 40 px lines + 8 px gap); chips a fixed third wide |
 | Bigram successors per head | core heads top 48 (`pair >= 20` core, `pair >= 12` ext up to `30k` en / `50k` cs); ext heads up to `15k` en / `25k` cs (`head total >= 100`), top 8 (`pair >= 25`); `14496` en / `22603` cs heads (`634 KiB` / `784 KiB` gz) |
@@ -1164,7 +1232,8 @@ Tuned constants, one place to read them all:
 | Backoff weight scale | 0.5 x stored gamma at decode time; bigram backoff clamped via `(qMin * rawBi) / (qMin + rawBi)` |
 | Context-miss discount | 0.15 x next level, only where no stored gamma exists: another language knows the context, or a legacy v2 table |
 | Personal-model backoff | 0.4 x personal unigram on a personal bigram miss |
-| Typo edit penalty | 0.005 per edit (`options.typoScorer`), one edit max (substitution, adjacent swap, missing char, or extra char on `3+` letters), prefix `2+` on core words and `4+` on top `60000` ext words via 3-char SymSpell delete (`EXT_SYM_BUCKET_CAP = 20`) + `extFour` |
+| Typo edit penalty | 0.005 default fallback (`options.typoScorer`), one edit max (substitution, adjacent swap, missing char, or extra char on `3+` letters), prefix `2+` on core words and `4+` on top `60000` ext words via 3-char SymSpell delete (`EXT_SYM_BUCKET_CAP = 20`) + `extFour` |
+| Gesture channel scorer | `gesture-channel.js` (outside `engine/`): `commitSigmaDeg = 13`, `entrySigmaDeg = 13`, `radiusRefMult = 2.0`, `radiusScale = 0.85..1.75`, `backtrackSigmaGain = 0.35`, `sameCrossEntryScale = 0.45`, `dirFlipScale = 0.08`, `maxRatio = 0.95`, `cleanGapThreshold = 0.72`, `cleanFallbackMult = 0.0015`, `noisyFallbackMult = 0.005` |
 | Missing-space split | prefix `4..18` chars when `topExact` is empty or `<= 2` items below `2e-5`; cuts `2..len-2`, score `0.004 * sqrt(P(w1\|ctx) * P(w2\|w1))`, unigram floor `2e-6` en / `8e-7` cs |
 | Typo strip slots | at most 2 while exact-prefix candidates exist; capped entries refill a short strip |
 | Extension vocabulary | 75000 en (3000 + 72000) / 400000 cs (3000 + 397000) combined forms; Harper v3.3.0 (en, Title cap 10k) and LibreOffice hunspell cs_CZ 25.2 (cs, Title cap 15k + 20x accent guard + CS_COLLOQ + -li clitics); core sum scaled to 1e9 |
@@ -1207,6 +1276,7 @@ Tuned constants, one place to read them all:
 | Symbol pad | 67 symbols in 5 sections; keys 44 px, columns auto-fill from 38 px, 6 px gap |
 | Numeric keypad | 3 columns, 1-9 then . 0 , ; block max width 320 px, right-aligned on a touch screen |
 | Recently used emoji | 16, newest first, localStorage |
+| Practice game Word flow | 35 EN/CS words (2 to 4 letters, diacritics folded to ASCII strokes), 3 `flowJoin()` tiers, per-layout Leitner store `phonekeeb.game.words.v1` |
 
 Pixel values were tuned on a ~390 px wide phone viewport; on iOS
 they should scale in points, not pixels.

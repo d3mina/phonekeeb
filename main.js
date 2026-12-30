@@ -1,4 +1,5 @@
 import { GestureDecoder, angleToSector } from './gesture-decoder.js';
+import { GestureWordBuffer, createGestureTypoScorer } from './gesture-channel.js';
 import { letterAt, validateLayout, SECTORS, DIRECTIONS, FIRST_ARM, landingSector } from './layout.js';
 import { LAYOUTS, buildLayout, DEFAULT_LAYOUT } from './layouts.js';
 import { THEMES, THEME_VARS, DEFAULT_THEME, SECTOR_COLORS } from './themes.js';
@@ -38,11 +39,19 @@ const settingsToggle = document.getElementById('settingsToggle');
 // One mixed-language predictor: English and Czech live in a single
 // model with no switching, matching the one-layout constraint in the
 // research notes. The predictor's own sentence-language posterior
-// decides which language the chips lean toward.
+// decides which language the chips lean toward. The continuous 8pen
+// wheel geometry scorer lives outside engine/ and plugs in via
+// options.typoScorer.
+const gestureBuffer = new GestureWordBuffer();
 const predictor = new Predictor([
   { id: 'en', words: WORDS_EN, bigrams: BIGRAMS_EN },
   { id: 'cs', words: WORDS_CS, bigrams: BIGRAMS_CS },
-]);
+], {
+  typoScorer: createGestureTypoScorer({
+    getLayout: () => layout,
+    buffer: gestureBuffer,
+  }),
+});
 
 // The personal model: the user's own unigram+bigram counts, learned
 // while typing (word-prediction-research.md, "Personalization plan").
@@ -389,6 +398,7 @@ function deleteBeforeCaret(n) {
 // accumulator.
 function syncCurrentWord() {
   currentWord = parseTextContext(typedText, caret).prefix;
+  gestureBuffer.syncWord(currentWord);
 }
 
 // Double-tap-the-center writes a period, the standard phone
@@ -439,7 +449,10 @@ function commitGesture(commit) {
     if (isLetter && (commit.capital || shiftArmed)) letter = letter.toUpperCase();
     if (letter) {
       insertAtCaret(letter);
-      if (isLetter) shiftArmed = false;
+      if (isLetter) {
+        gestureBuffer.push(letter, commit.obs ?? null);
+        shiftArmed = false;
+      }
     }
     lastSpaceTapAt = 0;
   }
@@ -1052,6 +1065,7 @@ deadZoneEl.addEventListener('input', () => {
 });
 
 layoutModeEl.addEventListener('change', () => {
+  gestureBuffer.reset();
   rebuildLayout();
   try { localStorage.setItem(LAYOUT_KEY, layoutModeEl.value); } catch {}
 });
@@ -1289,6 +1303,7 @@ clearButton.addEventListener('click', () => {
   typedText = '';
   caret = 0;
   currentWord = '';
+  gestureBuffer.reset();
   shiftArmed = false;
   syncAutoCap();
   renderOutput();
