@@ -341,18 +341,25 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
                 HorizontalAlignment = WpfHorizontalAlignment.Left,
             };
 
-            var wordBlock = isEmoji
-                ? new TextBlock
+            UIElement wordVisual;
+            if (isEmoji)
+            {
+                wordVisual = new Border
                 {
-                    Text = item.Word,
-                    FontSize = 15,
-                    FontFamily = new MediaFontFamily("Segoe UI Emoji, Segoe UI Variable Text, Segoe UI"),
+                    Margin = new Thickness(4, 0, 6, 0),
+                    HorizontalAlignment = WpfHorizontalAlignment.Left,
                     VerticalAlignment = VerticalAlignment.Center,
-                }
-                : BuildDiffTextBlock(prefix, item, selected);
-            wordBlock.Margin = new Thickness(4, 0, 6, 0);
-            wordBlock.VerticalAlignment = VerticalAlignment.Center;
-            wordBlock.TextTrimming = TextTrimming.CharacterEllipsis;
+                    Child = TwemojiRenderer.CreateVisual(item.Word, sizeDip: 19, _palette.TextStrongBrush),
+                };
+            }
+            else
+            {
+                var wordBlock = BuildDiffTextBlock(prefix, item, selected);
+                wordBlock.Margin = new Thickness(4, 0, 6, 0);
+                wordBlock.VerticalAlignment = VerticalAlignment.Center;
+                wordBlock.TextTrimming = TextTrimming.CharacterEllipsis;
+                wordVisual = wordBlock;
+            }
 
             var probTrack = new Border
             {
@@ -396,11 +403,11 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
             };
 
             Grid.SetColumn(indicator, 0);
-            Grid.SetColumn(wordBlock, 1);
+            Grid.SetColumn(wordVisual, 1);
             Grid.SetColumn(probTrack, 2);
             Grid.SetColumn(keyBadge, 3);
             grid.Children.Add(indicator);
-            grid.Children.Add(wordBlock);
+            grid.Children.Add(wordVisual);
             grid.Children.Add(probTrack);
             grid.Children.Add(keyBadge);
             rowBorder.Child = grid;

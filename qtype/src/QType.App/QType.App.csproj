@@ -18,5 +18,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../QType.WinCore/QType.WinCore.csproj" />
+    <EmbeddedResource Include="Assets/Twemoji/*.png" LogicalName="QType.App.Assets.Twemoji.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

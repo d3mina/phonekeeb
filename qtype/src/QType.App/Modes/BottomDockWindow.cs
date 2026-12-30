@@ -533,19 +533,18 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
                 Opacity = isTop ? 0.98 : 0.78,
             };
 
-            var wordTxt = new TextBlock
-            {
-                Text = item.Word,
-                FontSize = isEmoji ? 17 : 13,
-                FontFamily = isEmoji
-                    ? new MediaFontFamily("Segoe UI Emoji, Segoe UI Variable Text, Segoe UI")
-                    : FontFamily,
-                FontWeight = isTop ? FontWeights.SemiBold : FontWeights.Normal,
-                FontStyle = item.Verbatim ? FontStyles.Italic : FontStyles.Normal,
-                Foreground = item.Verbatim ? _palette.TextMutedBrush : (isTop ? _palette.TextStrongBrush : _palette.TextBrush),
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            };
+            UIElement wordVisual = isEmoji
+                ? TwemojiRenderer.CreateVisual(item.Word, sizeDip: 20, _palette.TextStrongBrush)
+                : new TextBlock
+                {
+                    Text = item.Word,
+                    FontSize = 13,
+                    FontWeight = isTop ? FontWeights.SemiBold : FontWeights.Normal,
+                    FontStyle = item.Verbatim ? FontStyles.Italic : FontStyles.Normal,
+                    Foreground = item.Verbatim ? _palette.TextMutedBrush : (isTop ? _palette.TextStrongBrush : _palette.TextBrush),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                };
 
             string pct = isEmoji ? "" : (item.Verbatim ? "raw" : (item.Prob >= 0.01 ? $"{item.Prob * 100:F0}%" : ""));
             var probTxt = new TextBlock
@@ -560,10 +559,10 @@ internal sealed class BottomDockWindow : OverlayWindowBase, IPrototypeWindow
             };
 
             Grid.SetColumn(kbdBadge, 0);
-            Grid.SetColumn(wordTxt, 1);
+            Grid.SetColumn(wordVisual, 1);
             Grid.SetColumn(probTxt, 2);
             contentRow.Children.Add(kbdBadge);
-            contentRow.Children.Add(wordTxt);
+            contentRow.Children.Add(wordVisual);
             contentRow.Children.Add(probTxt);
 
             double meterWidth = (isEmoji || item.Verbatim) ? 0 : Math.Clamp(item.Prob * 140.0, 4.0, 140.0);

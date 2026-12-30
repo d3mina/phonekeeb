@@ -441,13 +441,7 @@ internal sealed class QuietWhisperWindow : OverlayWindowBase, IPrototypeWindow
                 Foreground = isTop ? new SolidColorBrush(accent) : _palette.TextMutedBrush,
                 FontFamily = new MediaFontFamily("Consolas, Cascadia Mono, Segoe UI"),
             };
-            var glyph = new TextBlock
-            {
-                Text = item.Word,
-                FontSize = 15.5,
-                FontFamily = new MediaFontFamily("Segoe UI Emoji, Segoe UI Variable Text, Segoe UI"),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
+            var glyph = TwemojiRenderer.CreateVisual(item.Word, sizeDip: 19, _palette.TextStrongBrush);
 
             chipRow.Children.Add(keyBadge);
             chipRow.Children.Add(glyph);

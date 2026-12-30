@@ -74,6 +74,7 @@ internal sealed class SettingsWindow : Window
     private readonly TextBlock _saveEmojisText;
     private readonly Border _resetEmojisBtn;
     private readonly TextBlock _resetEmojisText;
+    private readonly WrapPanel _emojiPreviewPanel;
 
     // Excluded apps controls
     private readonly Border _lastAppBar;
@@ -499,6 +500,9 @@ internal sealed class SettingsWindow : Window
         emojiRow.Children.Add(_resetEmojisBtn);
         emojiStack.Children.Add(emojiRow);
 
+        _emojiPreviewPanel = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        emojiStack.Children.Add(_emojiPreviewPanel);
+
         emojiSection.Child = emojiStack;
         body.Children.Add(emojiSection);
 
@@ -651,6 +655,44 @@ internal sealed class SettingsWindow : Window
         _settings.EnsureInitialized();
         if (!_emojiInputBox.IsKeyboardFocused)
             _emojiInputBox.Text = string.Join(" ", _settings.QuickEmojis!);
+        RebuildEmojiPreview();
+    }
+
+    private void RebuildEmojiPreview()
+    {
+        _emojiPreviewPanel.Children.Clear();
+        _settings.EnsureInitialized();
+        var list = _settings.QuickEmojis!;
+        for (int i = 0; i < list.Count; i++)
+        {
+            var chip = new Border
+            {
+                CornerRadius = new CornerRadius(7),
+                Background = _inputBg,
+                BorderBrush = _palette.BorderBrush,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(6, 3, 7, 3),
+                Margin = new Thickness(0, 0, 6, 4),
+            };
+            var row = new StackPanel
+            {
+                Orientation = WpfOrientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            row.Children.Add(new TextBlock
+            {
+                Text = i == 0 ? "Tab" : $"Alt+{i + 1}",
+                FontSize = 9.5,
+                FontWeight = FontWeights.SemiBold,
+                FontFamily = new MediaFontFamily("Consolas, Cascadia Mono, Segoe UI"),
+                Foreground = _palette.TextMutedBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 5, 0),
+            });
+            row.Children.Add(TwemojiRenderer.CreateVisual(list[i], sizeDip: 18, _palette.TextStrongBrush));
+            chip.Child = row;
+            _emojiPreviewPanel.Children.Add(chip);
+        }
     }
 
     private void SaveQuickEmojisFromInput()
@@ -658,6 +700,7 @@ internal sealed class SettingsWindow : Window
         _settings.QuickEmojis = AppSettings.ParseQuickEmojis(_emojiInputBox.Text);
         _settings.Save();
         _emojiInputBox.Text = string.Join(" ", _settings.QuickEmojis);
+        RebuildEmojiPreview();
         QuickEmojisChanged?.Invoke();
     }
 
@@ -666,6 +709,7 @@ internal sealed class SettingsWindow : Window
         _settings.QuickEmojis = [.. AppSettings.DefaultQuickEmojis];
         _settings.Save();
         _emojiInputBox.Text = string.Join(" ", _settings.QuickEmojis);
+        RebuildEmojiPreview();
         QuickEmojisChanged?.Invoke();
     }
 

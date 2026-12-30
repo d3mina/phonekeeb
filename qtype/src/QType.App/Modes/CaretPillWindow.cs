@@ -275,25 +275,24 @@ internal sealed class CaretPillWindow : OverlayWindowBase, IPrototypeWindow
                 Opacity = isTop ? 0.98 : 0.80,
             };
 
-            var wordLabel = new TextBlock
-            {
-                Text = item.Word,
-                FontSize = isEmoji ? 16 : 13.5,
-                FontFamily = isEmoji
-                    ? new MediaFontFamily("Segoe UI Emoji, Segoe UI Variable Text, Segoe UI")
-                    : FontFamily,
-                FontWeight = isTop ? FontWeights.SemiBold : FontWeights.Normal,
-                FontStyle = item.Verbatim ? FontStyles.Italic : FontStyles.Normal,
-                Foreground = item.Verbatim
-                    ? _palette.TextMutedBrush
-                    : (isTop ? _palette.TextStrongBrush : _palette.TextBrush),
-                VerticalAlignment = VerticalAlignment.Center,
-                MaxWidth = 155,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            };
+            UIElement contentVisual = isEmoji
+                ? TwemojiRenderer.CreateVisual(item.Word, sizeDip: 19, _palette.TextStrongBrush)
+                : new TextBlock
+                {
+                    Text = item.Word,
+                    FontSize = 13.5,
+                    FontWeight = isTop ? FontWeights.SemiBold : FontWeights.Normal,
+                    FontStyle = item.Verbatim ? FontStyles.Italic : FontStyles.Normal,
+                    Foreground = item.Verbatim
+                        ? _palette.TextMutedBrush
+                        : (isTop ? _palette.TextStrongBrush : _palette.TextBrush),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    MaxWidth = 155,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                };
 
             row.Children.Add(keyBadge);
-            row.Children.Add(wordLabel);
+            row.Children.Add(contentVisual);
             chip.Child = row;
 
             chip.MouseEnter += (_, _) =>

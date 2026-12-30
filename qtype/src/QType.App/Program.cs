@@ -49,6 +49,7 @@ public static class Program
 
         coordinator.SetExcludedProcesses(settings.ExcludedProcesses!);
         coordinator.SetQuickEmojis(settings.QuickEmojis!);
+        TwemojiRenderer.Prewarm(settings.QuickEmojis!);
 
         var pillWindow = new CaretPillWindow(coordinator, palette);
         var dockWindow = new BottomDockWindow(coordinator, palette, settings.DockTopEdge, settings.DockGhostIdle);
@@ -239,6 +240,7 @@ public static class Program
         settingsWindow.QuickEmojisChanged += () =>
         {
             coordinator.SetQuickEmojis(settings.QuickEmojis!);
+            TwemojiRenderer.Prewarm(settings.QuickEmojis!);
         };
         settingsWindow.OpenDataFolderRequested += OpenPersonalFolder;
         settingsWindow.ReloadPersonalRequested += () => coordinator.ReloadPersonalModels();
