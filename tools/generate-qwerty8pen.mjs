@@ -19,10 +19,10 @@
 // on 2026-08-26 and is hand-owned since (see layout-tuning.md), so a
 // regenerate must never touch it.
 
-import { FREQUENCY } from '../layouts.js';
+import { FREQUENCY } from '../phone/layouts.js';
 // Shared with game.js so the hint the learner sees is built from the
 // same table this generator optimizes against.
-import { SPOKES, qwertyAngle, angDist } from '../qwerty-map.js';
+import { SPOKES, qwertyAngle, angDist } from '../phone/qwerty-map.js';
 
 // The rings of the original 8pen (layouts.js 'original-8pen'),
 // ring index = crossings - 1. Punctuation included here so the ring

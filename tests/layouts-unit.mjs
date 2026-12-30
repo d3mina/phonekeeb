@@ -2,8 +2,8 @@
 // shape and no duplicate letters. Guards hand-edited entries in
 // layouts.js against typos. Run: node tests/layouts-unit.mjs
 
-import { LAYOUTS, buildLayout } from '../layouts.js';
-import { validateLayout, SECTORS, DIRECTIONS } from '../layout.js';
+import { LAYOUTS, buildLayout } from '../phone/layouts.js';
+import { validateLayout, SECTORS, DIRECTIONS } from '../phone/layout.js';
 
 let failures = 0;
 function check(name, ok, detail) {
@@ -26,7 +26,7 @@ for (const id of Object.keys(LAYOUTS)) {
 
 // The transcribed original: 26 letters + 6 punctuation = all 32 slots,
 // and spot checks against the 8pen.png screenshot.
-import { letterAt } from '../layout.js';
+import { letterAt } from '../phone/layout.js';
 const l8 = buildLayout('original-8pen');
 check('original-8pen fills all 32 slots', validateLayout(l8).letterCount === 32, `got ${validateLayout(l8).letterCount}`);
 check('original-8pen e innermost S CW', letterAt(l8, 'S', 'CW', 1) === 'e', letterAt(l8, 'S', 'CW', 1));

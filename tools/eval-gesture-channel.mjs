@@ -13,11 +13,11 @@ import { createReadStream, existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GestureDecoder } from '../gesture-decoder.js';
-import { letterAt, slotOf } from '../layout.js';
-import { buildLayout, DEFAULT_LAYOUT } from '../layouts.js';
+import { GestureDecoder } from '../phone/gesture-decoder.js';
+import { letterAt, slotOf } from '../phone/layout.js';
+import { buildLayout, DEFAULT_LAYOUT } from '../phone/layouts.js';
 import { Predictor, defaultTypoScorer, matchKey } from '../engine/index.js';
-import { createGestureTypoScorer, GestureWordBuffer } from '../gesture-channel.js';
+import { createGestureTypoScorer, GestureWordBuffer } from '../phone/gesture-channel.js';
 import {
   WORDS as LISTS, WORDS_EXT as LISTS_EXT, BIGRAMS as BIGRAMS_MAP,
   TRIGRAMS as TRIGRAMS_MAP, attachNeuralModels,

@@ -8,7 +8,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import { createRequire } from 'node:module';
-import { THEMES } from '../themes.js';
+import { THEMES } from '../phone/themes.js';
 
 const pwDir = process.env.PW_DIR ?? path.join(os.homedir(), 'pw');
 const { chromium } = createRequire(path.join(pwDir, 'package.json'))('playwright');

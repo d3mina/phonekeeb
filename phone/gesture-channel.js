@@ -9,7 +9,7 @@
 // then scores candidate prefixes against the rolling word buffer.
 
 import { letterAt } from './layout.js';
-import { defaultTypoScorer, withinOneEditPrefix, matchKey } from './engine/index.js';
+import { defaultTypoScorer, withinOneEditPrefix, matchKey } from '#engine/index.js';
 
 export const DEFAULT_CHANNEL_CONFIG = Object.freeze({
   commitSigmaDeg: 13,
