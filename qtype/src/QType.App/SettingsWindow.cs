@@ -129,6 +129,10 @@ internal sealed class SettingsWindow : Window
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
         FontFamily = new MediaFontFamily("Segoe UI Variable Text, Segoe UI, Arial");
 
+        var appIcon = AppIconAssets.LoadWpfIcon();
+        if (appIcon is not null)
+            Icon = appIcon;
+
         SourceInitialized += (_, _) =>
         {
             _hwnd = new WindowInteropHelper(this).Handle;
@@ -155,7 +159,26 @@ internal sealed class SettingsWindow : Window
         headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var titleStack = new StackPanel();
+        var brandRow = new StackPanel
+        {
+            Orientation = WpfOrientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        if (appIcon is not null)
+        {
+            var brandImage = new System.Windows.Controls.Image
+            {
+                Source = appIcon,
+                Width = 38,
+                Height = 38,
+                Margin = new Thickness(0, 0, 12, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            RenderOptions.SetBitmapScalingMode(brandImage, BitmapScalingMode.HighQuality);
+            brandRow.Children.Add(brandImage);
+        }
+
+        var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         _titleText = new TextBlock
         {
             Text = "qtype",
@@ -170,6 +193,7 @@ internal sealed class SettingsWindow : Window
         };
         titleStack.Children.Add(_titleText);
         titleStack.Children.Add(_engineSubText);
+        brandRow.Children.Add(titleStack);
 
         var headerRight = new StackPanel
         {
@@ -208,9 +232,9 @@ internal sealed class SettingsWindow : Window
 
         headerRight.Children.Add(_statusPill);
         headerRight.Children.Add(_pauseBtn);
-        Grid.SetColumn(titleStack, 0);
+        Grid.SetColumn(brandRow, 0);
         Grid.SetColumn(headerRight, 1);
-        headerGrid.Children.Add(titleStack);
+        headerGrid.Children.Add(brandRow);
         headerGrid.Children.Add(headerRight);
         headerBorder.Child = headerGrid;
         Grid.SetRow(headerBorder, 0);

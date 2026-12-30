@@ -8,6 +8,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ApplicationManifest>../QType.WinCore/app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets/qtype.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
@@ -16,6 +17,9 @@
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Assets/qtype.png" LogicalName="QType.App.Assets.qtype.png" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../QType.WinCore/QType.WinCore.csproj" />
     <EmbeddedResource Include="Assets/Twemoji/*.png" LogicalName="QType.App.Assets.Twemoji.%(Filename)%(Extension)" />
