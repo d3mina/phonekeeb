@@ -131,6 +131,11 @@ internal sealed class QuietWhisperWindow : OverlayWindowBase, IPrototypeWindow
     {
         if (!wasAutoFix)
         {
+            if (_coordinator.IsEmojiMode)
+            {
+                ResetIdleTimers();
+                return;
+            }
             Dismiss();
             return;
         }
@@ -164,6 +169,9 @@ internal sealed class QuietWhisperWindow : OverlayWindowBase, IPrototypeWindow
 
     private bool ShouldWhisper(SuggestionSnapshot snapshot)
     {
+        if (snapshot.TopKind == SuggestionKind.Emoji && snapshot.HasSuggestions)
+            return true;
+
         if (!snapshot.HasSuggestions || snapshot.IsTechnical || snapshot.Prefix.Length < 2)
             return false;
 
@@ -187,6 +195,12 @@ internal sealed class QuietWhisperWindow : OverlayWindowBase, IPrototypeWindow
     private void RenderWhisper(SuggestionSnapshot snapshot)
     {
         _bodyStack.Children.Clear();
+        if (snapshot.TopKind == SuggestionKind.Emoji)
+        {
+            RenderEmojiWhisper(snapshot);
+            return;
+        }
+
         var top = snapshot.Items[0];
 
         (MediaColor accent, MediaColor border, string tag) = snapshot.TopKind switch
@@ -350,6 +364,111 @@ internal sealed class QuietWhisperWindow : OverlayWindowBase, IPrototypeWindow
 
             if (added > 0) _bodyStack.Children.Add(altRow);
         }
+    }
+
+    private void RenderEmojiWhisper(SuggestionSnapshot snapshot)
+    {
+        MediaColor accent = _palette.AccentColor;
+        _accentRail.Background = new SolidColorBrush(accent);
+        _surfaceBorder.BorderBrush = new SolidColorBrush(_palette.AccentBorderColor);
+
+        var row = new StackPanel
+        {
+            Orientation = WpfOrientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var tagPill = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Background = new SolidColorBrush(MediaColor.FromArgb(0x2E, accent.R, accent.G, accent.B)),
+            Padding = new Thickness(5, 1.5, 5, 1.5),
+            Margin = new Thickness(0, 0, 7, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        tagPill.Child = new TextBlock
+        {
+            Text = "EMOJI",
+            FontSize = 9.5,
+            FontWeight = FontWeights.Bold,
+            Foreground = new SolidColorBrush(accent),
+        };
+        row.Children.Add(tagPill);
+
+        int count = Math.Min(9, snapshot.Items.Count);
+        for (int i = 0; i < count; i++)
+        {
+            var item = snapshot.Items[i];
+            int idx = i;
+            bool isTop = i == 0;
+
+            var normalBg = isTop
+                ? new SolidColorBrush(_palette.AccentTintColor)
+                : System.Windows.Media.Brushes.Transparent;
+            var chip = new Border
+            {
+                CornerRadius = new CornerRadius(7),
+                Background = normalBg,
+                BorderBrush = isTop
+                    ? new SolidColorBrush(_palette.AccentBorderColor)
+                    : System.Windows.Media.Brushes.Transparent,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(5, 2, 6, 2),
+                Margin = new Thickness(i == 0 ? 0 : 2, 0, 0, 0),
+                Cursor = WpfCursors.Hand,
+            };
+
+            var chipRow = new StackPanel
+            {
+                Orientation = WpfOrientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var keyBadge = new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                Background = isTop
+                    ? new SolidColorBrush(MediaColor.FromArgb(0x24, accent.R, accent.G, accent.B))
+                    : _palette.KeyBadgeBgBrush,
+                Padding = new Thickness(3.5, 1, 3.5, 1),
+                Margin = new Thickness(0, 0, 4, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            keyBadge.Child = new TextBlock
+            {
+                Text = i == 0 ? "Tab" : $"Alt+{i + 1}",
+                FontSize = 9,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = isTop ? new SolidColorBrush(accent) : _palette.TextMutedBrush,
+                FontFamily = new MediaFontFamily("Consolas, Cascadia Mono, Segoe UI"),
+            };
+            var glyph = new TextBlock
+            {
+                Text = item.Word,
+                FontSize = 15.5,
+                FontFamily = new MediaFontFamily("Segoe UI Emoji, Segoe UI Variable Text, Segoe UI"),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+
+            chipRow.Children.Add(keyBadge);
+            chipRow.Children.Add(glyph);
+            chip.Child = chipRow;
+
+            chip.MouseEnter += (_, _) =>
+            {
+                chip.Background = _palette.HoverBrush;
+                ResetIdleTimers();
+            };
+            chip.MouseLeave += (_, _) => chip.Background = normalBg;
+            chip.PreviewMouseLeftButtonDown += (_, e) =>
+            {
+                e.Handled = true;
+                _coordinator.AcceptSuggestion(idx, releaseAltFirst: false);
+            };
+
+            row.Children.Add(chip);
+        }
+
+        _bodyStack.Children.Add(row);
     }
 
     private void ShowFeedbackPill(MediaColor accent, string label, string mainText, string hint)

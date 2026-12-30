@@ -48,6 +48,7 @@ public static class Program
             isPointInsideOverlay: (x, y) => activeWindow?.ContainsPhysicalScreenPoint(x, y) == true);
 
         coordinator.SetExcludedProcesses(settings.ExcludedProcesses!);
+        coordinator.SetQuickEmojis(settings.QuickEmojis!);
 
         var pillWindow = new CaretPillWindow(coordinator, palette);
         var dockWindow = new BottomDockWindow(coordinator, palette, settings.DockTopEdge, settings.DockGhostIdle);
@@ -234,6 +235,10 @@ public static class Program
         {
             coordinator.SetExcludedProcesses(settings.ExcludedProcesses!);
             tray.SyncAll(settings);
+        };
+        settingsWindow.QuickEmojisChanged += () =>
+        {
+            coordinator.SetQuickEmojis(settings.QuickEmojis!);
         };
         settingsWindow.OpenDataFolderRequested += OpenPersonalFolder;
         settingsWindow.ReloadPersonalRequested += () => coordinator.ReloadPersonalModels();

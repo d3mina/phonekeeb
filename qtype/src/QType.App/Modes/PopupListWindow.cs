@@ -161,8 +161,9 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
         _lastSnapshot = snapshot;
         _selectedIndex = Math.Clamp(_coordinator.SelectedIndex, 0, Math.Max(0, snapshot.Items.Count - 1));
 
+        bool isEmoji = snapshot.TopKind == SuggestionKind.Emoji;
         bool shouldShow = snapshot.HasSuggestions && !snapshot.IsTechnical &&
-            (!string.IsNullOrEmpty(snapshot.Prefix) || snapshot.HasPreviousWord);
+            (isEmoji || !string.IsNullOrEmpty(snapshot.Prefix) || snapshot.HasPreviousWord);
 
         if (!shouldShow)
         {
@@ -251,18 +252,23 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
 
     private void UpdateHeader(SuggestionSnapshot snapshot)
     {
-        _prefixLabel.Text = string.IsNullOrEmpty(snapshot.Prefix)
-            ? "Next word"
-            : $"\"{snapshot.Prefix}\"";
-        _prefixLabel.Foreground = string.IsNullOrEmpty(snapshot.Prefix)
-            ? _palette.TextMutedBrush
-            : _palette.TextStrongBrush;
+        bool isEmoji = snapshot.TopKind == SuggestionKind.Emoji;
+        _prefixLabel.Text = isEmoji
+            ? "Quick emojis"
+            : (string.IsNullOrEmpty(snapshot.Prefix)
+                ? "Next word"
+                : $"\"{snapshot.Prefix}\"");
+        _prefixLabel.Foreground = (isEmoji || !string.IsNullOrEmpty(snapshot.Prefix))
+            ? _palette.TextStrongBrush
+            : _palette.TextMutedBrush;
 
-        _langLabel.Text = snapshot.EnPercent >= 65
-            ? $"EN {snapshot.EnPercent}%"
-            : snapshot.CsPercent >= 65
-                ? $"CS {snapshot.CsPercent}%"
-                : "EN·CS";
+        _langLabel.Text = isEmoji
+            ? "Alt+M"
+            : snapshot.EnPercent >= 65
+                ? $"EN {snapshot.EnPercent}%"
+                : snapshot.CsPercent >= 65
+                    ? $"CS {snapshot.CsPercent}%"
+                    : "EN·CS";
 
         (MediaColor accent, MediaColor border, string label) = snapshot.TopKind switch
         {
@@ -270,6 +276,7 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
             SuggestionKind.Diacritic => (_palette.DiacriticColor, _palette.DiacriticBorderColor, "DIACRITIC"),
             SuggestionKind.Completion => (_palette.CompletionColor, _palette.BorderColor, "COMPLETE"),
             SuggestionKind.NextWord => (_palette.AccentColor, _palette.BorderColor, "NEXT"),
+            SuggestionKind.Emoji => (_palette.AccentColor, _palette.AccentBorderColor, "EMOJI"),
             _ => (_palette.AccentColor, _palette.BorderColor, "MATCH"),
         };
 
@@ -282,7 +289,8 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
     private void RebuildRows(SuggestionSnapshot snapshot)
     {
         _rowsPanel.Children.Clear();
-        int count = Math.Min(5, snapshot.Items.Count);
+        bool isEmoji = snapshot.TopKind == SuggestionKind.Emoji;
+        int count = Math.Min(isEmoji ? 9 : 5, snapshot.Items.Count);
         string prefix = snapshot.Prefix;
 
         // When shown above the caret near the bottom of the screen, stack suggestions
@@ -310,7 +318,7 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
             var normalBg = selected ? new SolidColorBrush(rowTint) : MediaBrushes.Transparent;
             var rowBorder = new Border
             {
-                Height = 31,
+                Height = isEmoji ? 28 : 31,
                 CornerRadius = new CornerRadius(8),
                 Background = normalBg,
                 Margin = new Thickness(0, 1, 0, 1),
@@ -333,7 +341,15 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
                 HorizontalAlignment = WpfHorizontalAlignment.Left,
             };
 
-            var wordBlock = BuildDiffTextBlock(prefix, item, selected);
+            var wordBlock = isEmoji
+                ? new TextBlock
+                {
+                    Text = item.Word,
+                    FontSize = 15,
+                    FontFamily = new MediaFontFamily("Segoe UI Emoji, Segoe UI Variable Text, Segoe UI"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                }
+                : BuildDiffTextBlock(prefix, item, selected);
             wordBlock.Margin = new Thickness(4, 0, 6, 0);
             wordBlock.VerticalAlignment = VerticalAlignment.Center;
             wordBlock.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -346,7 +362,7 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
                 Background = _palette.KeyBadgeBgBrush,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 7, 0),
-                Visibility = item.Verbatim ? Visibility.Collapsed : Visibility.Visible,
+                Visibility = (isEmoji || item.Verbatim) ? Visibility.Collapsed : Visibility.Visible,
             };
             probTrack.Child = new Border
             {

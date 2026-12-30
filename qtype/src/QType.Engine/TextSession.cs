@@ -11,6 +11,7 @@ public enum SuggestionKind
     Completion,
     Diacritic,
     Typo,
+    Emoji,
 }
 
 public sealed record ParsedContext(
@@ -36,6 +37,17 @@ public sealed record SuggestionSnapshot(
 {
     public static SuggestionSnapshot Empty(string engineStatus) =>
         new("", [], SuggestionKind.None, 50, 50, 0.0, false, engineStatus, false);
+
+    public static SuggestionSnapshot ForEmojis(IReadOnlyList<string> emojis, string engineStatus)
+    {
+        var items = new List<ScoredSuggestion>(emojis.Count);
+        foreach (string emoji in emojis)
+        {
+            if (!string.IsNullOrWhiteSpace(emoji))
+                items.Add(new ScoredSuggestion(emoji, 1.0, 1.0, false, false));
+        }
+        return new("", items, SuggestionKind.Emoji, 50, 50, 0.0, false, engineStatus, false);
+    }
 
     public bool HasSuggestions => Items.Count > 0;
     public ScoredSuggestion? Top => Items.Count > 0 ? Items[0] : null;

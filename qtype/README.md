@@ -16,6 +16,7 @@ Requires the `.NET 11` Windows Desktop Runtime (`x64`).
 - **Settings & Playground (`Ctrl+Shift+O` or left-click the tray icon):** Visual mode picker, built-in live typing test box, theme & transparency controls, and an editable **Paused Apps** list (pre-populated with common terminals and IDEs such as `WindowsTerminal`, `powershell`, `Code`, `devenv`, and `rider64` so `Tab` stays owned by your IDE/shell).
 - `Tab`: Accept the highlighted suggestion (`Tab` and `Alt+2`..`Alt+8` badges are shown explicitly on chips).
 - `Alt+1` to `Alt+8`: Accept suggestion 1 to 8 (`Ctrl` excluded so Czech `AltGr` stays intact).
+- `Alt+M`: Toggle the quick emoji strip (`😁 🤣 🥹 ❤️ 😭 😋 🫠 😅` by default, editable in Settings) right in your active overlay; insert with `Tab`, `Alt+1..8`, or click, and keep holding `Alt` while tapping `1..8` repeatedly to insert multiple emojis before releasing `Alt`.
 - `Alt+Up` / `Alt+Down`: Move selection in Popup List mode (automatically matches visual direction when flipped above the cursor).
 - **Smart auto-space snap-back (ON by default):** Accepting a suggestion inserts a trailing space. Typing `, . ; ! ?` moves the punctuation before the space (`"first "` + `,` -> `"first, "`), keeps chaining `Tab` spaced cleanly (`"first, second "`), snaps repeated punctuation (`...`, `?!`), and swallows a reflexive `Space` so you never get double spaces.
 - `Esc`: Dismiss the current popup.
