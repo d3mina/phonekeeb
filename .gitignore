@@ -71,26 +71,23 @@ tools/corpus/
 
 # Personal typing data must never reach the public repo
 # (word-prediction-research.md, "Personalization plan").
-personal/
-personal-work/
+/personal/
+/personal-work/
 personal-ngrams.json
-tools/personal-typos/*.jsonl
-tools/personal-typos/personal-work/
-tools/personal-typos/review-words.tsv
-tools/personal-typos/review-words.data.js
-tools/personal-typos/approved-words.json
-tools/personal-typos/artifacts/
-tools/personal-sources-exports/**/*.jsonl
-tools/personal-sources-exports/**/conversations*.json
-tools/personal-sources-exports/**/exports/
-tools/personal-sources-exports/**/artifacts/
 *.personal.bin
-tools/personal-build/*.jsonl
-tools/personal-build/personal-work/
-tools/personal-build/data/
-tools/personal-build/approved-words.json
-tools/personal-build/personal-model.json
-tools/personal-build/*.bin
+tools/personal/input/*
+!tools/personal/input/.gitkeep
+tools/personal/output/*
+!tools/personal/output/.gitkeep
+tools/personal/work/
+tools/personal/personal-work/
+tools/personal/artifacts/
+tools/personal/*.jsonl
+tools/personal/*.tsv
+tools/personal/review-words.data.js
+tools/personal/approved-words.json
+tools/personal/personal-model.json
+tools/personal/*.bin
 __pycache__/
 _site/
 qtype/dist/

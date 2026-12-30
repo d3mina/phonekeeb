@@ -14,6 +14,10 @@ Console.OutputEncoding = Encoding.UTF8;
 
 string? inputArg = null;
 string? outputDirArg = null;
+string? chatsArg = null;
+string? saveSelectionArg = null;
+bool combineFlag = false;
+bool quietNames = false;
 
 for (int i = 0; i < args.Length; i++)
 {
@@ -21,7 +25,23 @@ for (int i = 0; i < args.Length; i++)
     {
         outputDirArg = args[++i];
     }
-    else if (args[i] is "-h" or "--help")
+    else if (args[i] == "--chats" && i + 1 < args.Length)
+    {
+        chatsArg = args[++i];
+    }
+    else if (args[i] == "--save-selection" && i + 1 < args.Length)
+    {
+        saveSelectionArg = args[++i];
+    }
+    else if (args[i] == "--combine")
+    {
+        combineFlag = true;
+    }
+    else if (args[i] == "--quiet-names")
+    {
+        quietNames = true;
+    }
+    else if (args[i] is "-h" or "--help" or "help")
     {
         PrintUsage();
         return 0;
@@ -73,6 +93,21 @@ if (activeChats.Count == 0)
     return 0;
 }
 
+if (!string.IsNullOrWhiteSpace(chatsArg))
+{
+    List<ChatSummary>? batchSelected = ParseBatchChatsSpec(chatsArg, activeChats);
+    if (batchSelected is null || batchSelected.Count == 0)
+    {
+        Console.Error.WriteLine($"Invalid or empty --chats selection: '{chatsArg}'.");
+        return 1;
+    }
+
+    Directory.CreateDirectory(outputDir);
+    ExportSelectedChats(mainJsonlPath, scan.SelfRecipientId, batchSelected, outputDir, combineFlag, quietNames);
+    SaveSelectionIfRequested(saveSelectionArg, chatsArg.Trim(), batchSelected, activeChats.Count);
+    return 0;
+}
+
 Console.WriteLine($"Output directory: {outputDir}");
 
 string? filter = null;
@@ -82,22 +117,18 @@ PrintChatTable(visibleChats, filter);
 while (true)
 {
     Console.WriteLine();
-    Console.Write("Select chat #(s) to export (e.g. 1 or 1,3,5), /search, 'all', or 'q': ");
+    Console.Write("Select chat #(s) to export (Enter or '*' = all, e.g. 1,3,5, -2 to exclude, /search, or 'q'): ");
     string? input = Console.ReadLine()?.Trim();
 
-    if (string.IsNullOrEmpty(input))
-    {
-        continue;
-    }
-
-    if (input.Equals("q", StringComparison.OrdinalIgnoreCase) ||
+    if (input is null ||
+        input.Equals("q", StringComparison.OrdinalIgnoreCase) ||
         input.Equals("quit", StringComparison.OrdinalIgnoreCase) ||
         input.Equals("exit", StringComparison.OrdinalIgnoreCase))
     {
         break;
     }
 
-    if (input.Equals("all", StringComparison.OrdinalIgnoreCase))
+    if (input.Equals("all", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(filter))
     {
         filter = null;
         visibleChats = activeChats;
@@ -118,15 +149,22 @@ while (true)
         continue;
     }
 
-    List<ChatSummary>? selected = ParseSelection(input, visibleChats);
+    bool selectedAllVisible = string.IsNullOrEmpty(input) ||
+                              input == "*" ||
+                              input.Equals("all", StringComparison.OrdinalIgnoreCase);
+
+    List<ChatSummary>? selected = selectedAllVisible
+        ? visibleChats.ToList()
+        : ParseSelection(input, visibleChats);
+
     if (selected is null || selected.Count == 0)
     {
-        Console.WriteLine("Invalid selection. Enter one or more row numbers (e.g. 1 or 1,3,5), /filter, 'all', or 'q'.");
+        Console.WriteLine("Invalid selection. Press Enter or '*' for all, enter row numbers (1,3,5 or -2), /filter, or 'q'.");
         continue;
     }
 
-    bool combine = false;
-    if (selected.Count > 1)
+    bool combine = combineFlag;
+    if (!combine && selected.Count > 1 && string.IsNullOrWhiteSpace(saveSelectionArg))
     {
         Console.Write($"Export {selected.Count} chats as [S]eparate files or [C]ombined single file? (default: S): ");
         string? mode = Console.ReadLine()?.Trim();
@@ -134,7 +172,16 @@ while (true)
     }
 
     Directory.CreateDirectory(outputDir);
-    ExportSelectedChats(mainJsonlPath, scan.SelfRecipientId, selected, outputDir, combine);
+    ExportSelectedChats(mainJsonlPath, scan.SelfRecipientId, selected, outputDir, combine, quietNames);
+
+    if (!string.IsNullOrWhiteSpace(saveSelectionArg))
+    {
+        string spec = (selectedAllVisible && string.IsNullOrEmpty(filter))
+            ? "all"
+            : string.Join(',', selected.Select(c => "id:" + c.ChatId));
+        SaveSelectionIfRequested(saveSelectionArg, spec, selected, activeChats.Count);
+        break;
+    }
 }
 
 return 0;
@@ -142,7 +189,35 @@ return 0;
 static void PrintUsage()
 {
     Console.WriteLine("Usage:");
-    Console.WriteLine("  signal-export <path-to-export-folder-or-main.jsonl> [-o <output-dir>]");
+    Console.WriteLine("  dotnet signal-export.cs <path-to-export-folder-or-main.jsonl> [-o <output-dir>] [--chats all|1,3,5|-2] [--combine]");
+}
+
+static void SaveSelectionIfRequested(string? savePath, string rawSpec, List<ChatSummary> selected, int totalActive)
+{
+    if (string.IsNullOrWhiteSpace(savePath))
+    {
+        return;
+    }
+
+    string normalized = (rawSpec.Equals("all", StringComparison.OrdinalIgnoreCase) || rawSpec == "*" || selected.Count == totalActive)
+        ? "all"
+        : string.Join(',', selected.Select(c => "id:" + c.ChatId));
+    string? dir = Path.GetDirectoryName(Path.GetFullPath(savePath));
+    if (!string.IsNullOrEmpty(dir))
+    {
+        Directory.CreateDirectory(dir);
+    }
+    File.WriteAllText(savePath, normalized, Encoding.UTF8);
+}
+
+static List<ChatSummary>? ParseBatchChatsSpec(string spec, List<ChatSummary> activeChats)
+{
+    string trimmed = spec.Trim();
+    if (trimmed.Equals("all", StringComparison.OrdinalIgnoreCase) || trimmed == "*")
+    {
+        return activeChats.ToList();
+    }
+    return ParseSelection(trimmed, activeChats);
 }
 
 static string? ResolveMainJsonlPath(string? rawInput)
@@ -496,7 +571,8 @@ static void ExportSelectedChats(
     string? selfRecipientId,
     List<ChatSummary> selected,
     string outputDir,
-    bool combine)
+    bool combine,
+    bool quietNames = false)
 {
     HashSet<string> selectedIds = selected.Select(c => c.ChatId).ToHashSet(StringComparer.Ordinal);
     Dictionary<string, List<ExportMessage>> perChat = selected.ToDictionary(
@@ -553,16 +629,33 @@ static void ExportSelectedChats(
         return;
     }
 
+    int totalExported = 0;
+    int filesWritten = 0;
     foreach (ChatSummary chat in selected)
     {
         List<ExportMessage> messages = perChat[chat.ChatId];
+        if (messages.Count == 0)
+        {
+            continue;
+        }
         messages.Sort((a, b) => a.TimestampMs.CompareTo(b.TimestampMs));
 
-        string safeName = SanitizeFileName(chat.DisplayName);
-        string fileName = $"signal_{safeName}_chat{chat.ChatId}.jsonl";
+        string fileName = quietNames
+            ? $"signal_chat{SanitizeFileName(chat.ChatId)}.jsonl"
+            : $"signal_{SanitizeFileName(chat.DisplayName)}_chat{SanitizeFileName(chat.ChatId)}.jsonl";
         string path = Path.Combine(outputDir, fileName);
         WriteJsonl(path, messages);
-        Console.WriteLine($"Exported {messages.Count:N0} messages ({chat.DisplayName}) -> {path}");
+        totalExported += messages.Count;
+        filesWritten++;
+        if (!quietNames)
+        {
+            Console.WriteLine($"Exported {messages.Count:N0} messages ({chat.DisplayName}) -> {path}");
+        }
+    }
+
+    if (quietNames)
+    {
+        Console.WriteLine($"Exported {totalExported:N0} Signal messages across {filesWritten:N0} chat file(s).");
     }
 }
 
@@ -641,11 +734,47 @@ static List<ChatSummary>? ParseSelection(string input, List<ChatSummary> visible
         return null;
     }
 
+    // Exclusion mode when every token starts with '-' (for example "-2,-5"):
+    // include all visible chats except the excluded indices or id:<chatId> tokens.
+    if (tokens.All(static t => t.StartsWith('-') && t.Length > 1))
+    {
+        var excluded = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string raw in tokens)
+        {
+            string sub = raw[1..];
+            if (sub.StartsWith("id:", StringComparison.OrdinalIgnoreCase))
+            {
+                excluded.Add(sub[3..]);
+            }
+            else if (int.TryParse(sub, NumberStyles.Integer, CultureInfo.InvariantCulture, out int num) &&
+                     num >= 1 && num <= visibleChats.Count)
+            {
+                excluded.Add(visibleChats[num - 1].ChatId);
+            }
+            else
+            {
+                return null;
+            }
+        }
+        return visibleChats.Where(c => !excluded.Contains(c.ChatId)).ToList();
+    }
+
     var selected = new List<ChatSummary>();
     var seen = new HashSet<string>(StringComparer.Ordinal);
 
     foreach (string token in tokens)
     {
+        if (token.StartsWith("id:", StringComparison.OrdinalIgnoreCase))
+        {
+            string targetId = token[3..];
+            ChatSummary? byId = visibleChats.FirstOrDefault(c => string.Equals(c.ChatId, targetId, StringComparison.Ordinal));
+            if (byId is not null && seen.Add(byId.ChatId))
+            {
+                selected.Add(byId);
+            }
+            continue;
+        }
+
         if (!int.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out int num) ||
             num < 1 || num > visibleChats.Count)
         {

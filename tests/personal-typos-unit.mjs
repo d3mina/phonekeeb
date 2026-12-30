@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { PersonalModel, isValidWord } from '../engine/index.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const bundleDir = path.join(rootDir, 'tools', 'personal-typos');
+const bundleDir = path.join(rootDir, 'tools', 'personal');
 const toolPath = path.join(bundleDir, 'personal-typos.cs');
 
 let failures = 0;

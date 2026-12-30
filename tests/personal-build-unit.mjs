@@ -43,7 +43,7 @@ import { TRIGRAMS as TRIGRAMS_CS } from '../engine/data/trigrams-cs.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dataDir = path.join(rootDir, 'engine', 'data');
-const toolPath = path.join(rootDir, 'tools', 'personal-build', 'personal-build.cs');
+const toolPath = path.join(rootDir, 'tools', 'personal', 'personal-build.cs');
 
 let failures = 0;
 function check(name, ok, detail = '') {

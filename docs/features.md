@@ -537,13 +537,18 @@ weight to the glide targets the language model expects next.
   never typed is how one is added by hand. The verbatim chip is
   deliberately exempt from the block list: it echoes what was just
   typed rather than proposing anything.
-- Offline personal model and neural LM builder
-  (`tools/personal-build/personal-build.cs`, shipped 2026-12-28): a
-  single-file `.NET 11` tool with zero NuGet packages and zero external
-  binaries that reads `cleaned-messages.jsonl` and
-  `approved-words.json` (from `tools/personal-typos/`), splits each
+- Offline personal model and neural LM pipeline
+  (`tools/personal/`, shipped 2026-12-28 and unified 2026-12-30): a
+  self-contained `.NET 11` folder (`personal.cs` plus bundled `data/`,
+  stage scripts, and offline `review-cards.html` / `review-table.html`
+  editors) with zero NuGet packages and zero external binaries. Dropping
+  Signal, Discord, Claude, and ChatGPT exports into `input/` and running
+  `dotnet personal.cs` extracts self-authored messages, scrubs PII into
+  `work/normalized/`, remembers prior `KEEP` / `DROP` / `REPLACE`
+  decisions in `work/decisions.tsv` so only newly seen recurring unknown
+  words are queued in `work/review-words.tsv`, splits each
   language chronologically into oldest 90% train and newest 10%
-  held-out test, and produces three outputs in one run:
+  held-out test, and writes three outputs into `output/`:
   1. `personal-model.json`: segment-safe `PersonalModel` v2 counts with
      `SENT_START` attached only to a message's first segment,
      540-day exponential recency weighting, automatic Czech count
@@ -1248,7 +1253,7 @@ Tuned constants, one place to read them all:
 | Extension load chunk | 4000 words per slice (~6 ms time budget) |
 | Language posterior | sticky 2-state HMM, window 8 words, switch prob 0.05, cognate margin 1.2 (settled >= 0.58), log-odds clamp 2.5, prefix-length floors `[0.005, 0.005, 0.02, 0.05]` |
 | Personal blend | `w * personal + (1 - w) * static` (`w = 0.3` default, `personalModel.weight` in `[0.05, 0.85]` when imported, or `options.personalWeight`); context-free personal unigram backoff on 0..1-letter prefixes scales by Bayesian language share when sticky HMM >= 0.70 |
-| Offline personal builder | `tools/personal-build/personal-build.cs` (`.NET 11`, zero NuGet): 90/10 per-language chronological split, 540-day half-life, 40% CS share target, caps `18000` words / `45000` bi / `45000` tri, rescaled to `35000` tokens (`< 50000` decay cap), L2-anchored `StripedLM` `MLM1` v1 `headBias + lnF` fine-tuning, local `IndexedDB` `.bin` import (`25 MB` cap) |
+| Offline personal pipeline | `tools/personal/` (`personal.cs` + `personal-typos.cs` + `personal-build.cs`, `.NET 11`, zero NuGet): `input/` -> persistent `work/decisions.tsv` (`KEEP` / `DROP` / `REPLACE`, asks new words only) -> `output/` (`personal-model.json` + `lm-{en,cs}.personal.bin`), 90/10 per-language chronological split, 540-day half-life, 40% CS share target, caps `18000` words / `45000` bi / `45000` tri, rescaled to `35000` tokens (`< 50000` decay cap), L2-anchored `StripedLM` `MLM1` v1 `headBias + lnF` fine-tuning, local `IndexedDB` `.bin` import (`25 MB` cap) |
 | Personal enrollment | out-of-vocabulary words need 2 sightings |
 | Personal decay | halve all counts past 50000 learned tokens |
 | Personal time decay | halve everything once per 30 days since the last sweep; at most 24 catch-up sweeps |

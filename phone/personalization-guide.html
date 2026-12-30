@@ -547,9 +547,9 @@
     <div class="card">
       <h3>Prerequisites</h3>
       <ul>
-        <li><strong>.NET 11 SDK</strong> (<code>dotnet 11.0+</code>): required to run <a href="https://learn.microsoft.com/en-us/dotnet/core/sdk/file-based-apps">.NET file-based apps</a> directly via <code>dotnet run file.cs</code> or <code>dotnet file.cs</code>. <em>(Optional: Visual Studio "Desktop development with C++" workload on Windows if you also want to compile Native AOT <code>.exe</code> binaries.)</em></li>
-        <li><strong>A clone of phonekeeb</strong>: all tools live in <a href="https://github.com/urza/phonekeeb"><code>urza/phonekeeb</code></a> under <code>tools/personal-sources-exports/</code>, <code>tools/personal-typos/</code>, and <code>tools/personal-build/</code>.</li>
-        <li><strong>A private working directory outside any Git repository</strong> (for example <code>D:\personal-corpus\</code> or <code>~/personal-corpus/</code>) so your chat archives and intermediate files can never accidentally be committed or pushed.</li>
+        <li><strong>.NET 11 SDK</strong> (<code>dotnet 11.0+</code>): required to run <a href="https://learn.microsoft.com/en-us/dotnet/core/sdk/file-based-apps">.NET file-based apps</a> directly via <code>dotnet personal.cs</code>. <em>(Optional: Visual Studio "Desktop development with C++" workload on Windows if you also want to compile Native AOT <code>.exe</code> binaries.)</em></li>
+        <li><strong>One self-contained folder (<code>tools/personal/</code>)</strong>: copy <code>tools/personal/</code> from <a href="https://github.com/urza/phonekeeb"><code>urza/phonekeeb</code></a> to any private directory outside your Git repos (for example <code>D:\personal\</code> or <code>~/personal/</code>). It already bundles all scripts, both HTML review editors, <code>input/</code>, <code>output/</code>, and the 10 stock language files in <code>data/</code>.</li>
+        <li><strong>Persistent word memory (<code>work/decisions.tsv</code>)</strong>: your <code>KEEP</code>, <code>DROP</code>, and <code>REPLACE</code> decisions stay saved across runs so future updates only ever ask about newly discovered words.</li>
       </ul>
     </div>
   </section>
@@ -615,60 +615,60 @@
   </p>
 
   <!-- ==================== STAGE 2 ==================== -->
-  <h2 id="stage-2"><span class="step-num">STAGE 2</span> Exporting Only Your Side (.NET 11 File-Based Apps)</h2>
+  <h2 id="stage-2"><span class="step-num">STAGE 2</span> Drop Exports Into <code>input/</code> &amp; Run <code>dotnet personal.cs</code></h2>
   <p>
-    All four exporters live in <code>tools/personal-sources-exports/</code>. Each is a single <code>.cs</code> file using reflection-free <code>JsonDocument</code> + <code>Utf8JsonWriter</code> with zero external packages. You can run any of them directly with <code>dotnet run</code> or compile them to standalone Windows Native AOT executables with <code>dotnet publish &lt;file&gt;.cs -r win-x64</code>.
+    Every exporter and tool now lives together inside <code>tools/personal/</code>. Copy <code>tools/personal/</code> outside the repository, drop your Signal, Discord, Claude, and ChatGPT exports directly into <code>input/</code> (flat or in subfolders), and run one command:
+  </p>
+  <div class="code-wrap">
+    <button class="copy-btn" type="button">Copy</button>
+    <pre><code>cd "D:\personal"
+dotnet personal.cs</code></pre>
+  </div>
+  <p>
+    <code>personal.cs</code> automatically classifies each export by JSON schema, keeps <code>input/</code> read-only, remembers your Signal chat selection and Discord author ID in <code>work/config.json</code>, and runs the four reflection-free single-file exporters under the hood (you can also invoke any of them individually if needed):
   </p>
 
   <div class="card">
-    <h3>2.1 Signal: <code>signal-exporter/signal-export.cs</code></h3>
+    <h3>2.1 Signal: <code>signal-export.cs</code></h3>
     <p>
-      Parses <code>main.jsonl</code>'s relational <code>recipient</code>, <code>chat</code>, and <code>chatItem</code> records, identifies your <code>self</code> recipient and outgoing direction so <strong>other participants' messages are never exported</strong>, and opens an interactive chat picker where you choose which conversations to include.
+      Parses <code>main.jsonl</code>'s relational <code>recipient</code>, <code>chat</code>, and <code>chatItem</code> records, identifies your <code>self</code> recipient and outgoing direction so <strong>other participants' messages are never exported</strong>, and lets you press <kbd>Enter</kbd> to include all outgoing chats (or pick specific chat numbers / exclusions).
     </p>
     <div class="code-wrap">
       <button class="copy-btn" type="button">Copy</button>
-      <pre><code>cd tools/personal-sources-exports/signal-exporter
-dotnet run signal-export.cs -- "D:\private\signal-export-folder" -o "D:\private\exports"</code></pre>
-    </div>
-    <p>
-      Interactive commands: type <code>1</code> or <code>1,3,5</code> to export specific chats (individually or combined), <code>/name</code> to filter by contact/group/number, <code>all</code> to reset the filter, or <code>q</code> to quit.
-    </p>
-  </div>
-
-  <div class="card">
-    <h3>2.2 Discord: <code>discord-exporter/discord-export.cs</code></h3>
-    <p>
-      DiscordChatExporter v2.48.0 JSON does not store an explicit <code>isMe</code> flag. For 1-on-1 DMs (<code>DirectTextChat</code>), Discord sets <code>channel.name</code> to the <em>other</em> person's name, so the exporter automatically highlights the remaining author as <code>[likely you]</code> and lets you confirm with <kbd>Enter</kbd> (or pick from a table with message counts and samples). It keeps only real <code>Default</code> and <code>Reply</code> text messages, dropping synthetic system messages like <em>"Started a call..."</em> or <em>"Pinned a message."</em>
-    </p>
-    <div class="code-wrap">
-      <button class="copy-btn" type="button">Copy</button>
-      <pre><code>cd tools/personal-sources-exports/discord-exporter
-dotnet run discord-export.cs -- "D:\private\Direct Messages - friend [123456].json" -o "D:\private\exports\discord.jsonl"</code></pre>
-    </div>
-    <p>Pass <code>--author &lt;username|id&gt;</code> to skip the interactive prompt when scripting multiple exports.</p>
-  </div>
-
-  <div class="card">
-    <h3>2.3 Claude: <code>claude-exporter/claude-export.cs</code></h3>
-    <p>
-      Reads <code>conversations.json</code> and keeps only <code>human</code> text turns, skipping assistant replies, <code>injected_prompt_block</code> system injections, and image/document/tool-only turns.
-    </p>
-    <div class="code-wrap">
-      <button class="copy-btn" type="button">Copy</button>
-      <pre><code>cd tools/personal-sources-exports/claude-exporter
-dotnet run claude-export.cs -- "D:\private\claude-takeout\conversations.json" -o "D:\private\exports\claude.jsonl"</code></pre>
+      <pre><code>dotnet signal-export.cs "D:\personal\input\signal-export" -o "D:\personal\work\normalized" --chats all</code></pre>
     </div>
   </div>
 
   <div class="card">
-    <h3>2.4 ChatGPT: <code>chatgpt-exporter/chatgpt-export.cs</code></h3>
+    <h3>2.2 Discord: <code>discord-export.cs</code></h3>
     <p>
-      Point it at the extracted ChatGPT takeout folder. It automatically discovers <code>conversations.json</code> or sharded <code>conversations-000.json</code> … <code>conversations-NNN.json</code> in numeric order and deduplicates by message ID. It walks each conversation's <code>mapping</code> tree backward from <code>current_node</code> so abandoned edited drafts aren't duplicated (pass <code>--all-branches</code> to include them), skips hidden system prompts and custom instructions, and emits <code>src: "gpt"</code>.
+      DiscordChatExporter v2.48.0 JSON does not store an explicit <code>isMe</code> flag. Across one or many 1-on-1 DMs (<code>DirectTextChat</code>), the exporter aggregates authors, highlights the recurring non-partner author as <code>[likely you]</code>, lets you confirm once with <kbd>Enter</kbd>, and remembers your author key for future runs.
     </p>
     <div class="code-wrap">
       <button class="copy-btn" type="button">Copy</button>
-      <pre><code>cd tools/personal-sources-exports/chatgpt-exporter
-dotnet run chatgpt-export.cs -- "D:\private\chatgpt-takeout" -o "D:\private\exports\gpt.jsonl"</code></pre>
+      <pre><code>dotnet discord-export.cs "D:\personal\input\discord" --all-files --auto-self -o "D:\personal\work\normalized"</code></pre>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>2.3 Claude: <code>claude-export.cs</code></h3>
+    <p>
+      Reads one or more Claude <code>conversations.json</code> exports and keeps only <code>human</code> text turns, deduplicating by message UUID and skipping assistant replies, <code>injected_prompt_block</code> system injections, and image/document/tool-only turns.
+    </p>
+    <div class="code-wrap">
+      <button class="copy-btn" type="button">Copy</button>
+      <pre><code>dotnet claude-export.cs "D:\personal\input\claude\conversations.json" -o "D:\personal\work\normalized\claude.jsonl"</code></pre>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>2.4 ChatGPT: <code>chatgpt-export.cs</code></h3>
+    <p>
+      Discovers <code>conversations.json</code> or sharded <code>conversations-000.json</code> … <code>conversations-NNN.json</code> in numeric order, walks each conversation's active <code>current_node</code> branch, deduplicates by message ID, skips hidden system prompts and custom instructions, and emits <code>src: "gpt"</code>.
+    </p>
+    <div class="code-wrap">
+      <button class="copy-btn" type="button">Copy</button>
+      <pre><code>dotnet chatgpt-export.cs "D:\personal\input\chatgpt" -o "D:\personal\work\normalized\gpt.jsonl"</code></pre>
     </div>
   </div>
 
@@ -678,7 +678,7 @@ dotnet run chatgpt-export.cs -- "D:\private\chatgpt-takeout" -o "D:\private\expo
     Before any language modeling, scrub sensitive strings and high-entropy junk out of your exported <code>.jsonl</code> files. For n-grams, hashes and UUIDs pollute the 20,000-word vocabulary cap; for neural models, leaving emails, phone numbers, IBANs, or API keys in training data risks memorizing and autocompleting verbatim secrets.
   </p>
   <p>
-    <code>tools/personal-sources-exports/jsonl-cleaner/jsonl-clean.cs</code> cleans your exported <code>.jsonl</code> files <strong>in place</strong> using compiled <code>[GeneratedRegex]</code> patterns:
+    <code>jsonl-clean.cs</code> runs automatically during <code>dotnet personal.cs</code> (writing scrubbed files into <code>work/normalized/</code> while leaving <code>input/</code> untouched) using compiled <code>[GeneratedRegex]</code> patterns:
   </p>
 
   <div class="table-wrap">
@@ -725,33 +725,26 @@ dotnet run chatgpt-export.cs -- "D:\private\chatgpt-takeout" -o "D:\private\expo
     </table>
   </div>
 
-  <p>Always preview with <code>--dry-run</code> first to inspect stats and sample diffs before modifying files in place:</p>
+  <p>You can also preview changes standalone with <code>--dry-run</code>:</p>
   <div class="code-wrap">
     <button class="copy-btn" type="button">Copy</button>
-    <pre><code>cd tools/personal-sources-exports/jsonl-cleaner
-dotnet run jsonl-clean.cs -- "D:\private\exports" --dry-run
-dotnet run jsonl-clean.cs -- "D:\private\exports"</code></pre>
+    <pre><code>dotnet jsonl-clean.cs "D:\personal\work\normalized" --dry-run</code></pre>
   </div>
 
   <!-- ==================== STAGE 4 ==================== -->
-  <h2 id="stage-4"><span class="step-num">STAGE 4</span> Standardization, Typo Filtering &amp; Interactive HTML Review</h2>
+  <h2 id="stage-4"><span class="step-num">STAGE 4</span> Standardization, Typo Filtering &amp; Persistent HTML Review</h2>
   <p>
     Raw chat messages are full of one-off typos, missing Czech diacritics (<em>"uz jdu domu"</em>), apostrophe-less English contractions (<em>"dont"</em>), and real custom words (names, slang, project jargon) that aren't in the stock 475,000-word dictionary. If you train directly on raw text, your keyboard will start suggesting your own typos!
   </p>
   <p>
-    <code>tools/personal-typos/</code> solves this in a two-step <strong>analyze → human review → apply</strong> workflow. The folder is completely self-contained (it ships with bundled copies of the 6 EN/CS vocabulary and bigram tables in <code>data/</code>):
+    <code>personal-typos.cs</code> (orchestrated automatically by <code>dotnet personal.cs</code>) solves this with incremental, persistent <strong>KEEP / DROP / REPLACE</strong> memory in <code>work/decisions.tsv</code>:
   </p>
 
-  <ol>
-    <li>Copy the entire <code>tools/personal-typos/</code> folder to a private directory outside the repository.</li>
-    <li>Drop your cleaned <code>.jsonl</code> exports (<code>signal.jsonl</code>, <code>discord.jsonl</code>, <code>claude.jsonl</code>, <code>gpt.jsonl</code>) directly next to <code>personal-typos.cs</code>.</li>
-    <li>Run <code>analyze</code> (auto-discovers all <code>*.jsonl</code> files next to the script):</li>
-  </ol>
-
-  <div class="code-wrap">
-    <button class="copy-btn" type="button">Copy</button>
-    <pre><code>dotnet personal-typos.cs analyze</code></pre>
-  </div>
+  <ul>
+    <li><strong>First run:</strong> Queues recurring unknown words into <code>work/review-words.tsv</code> (and <code>work/review-words.data.js</code>) and pauses so you can review them in <code>review-cards.html</code> or <code>review-table.html</code>.</li>
+    <li><strong>Future runs with new exports:</strong> Loads <code>work/decisions.tsv</code> automatically and <strong>never asks about the same words again</strong>. Only newly discovered words appear for review (if there are 0 new words, <code>dotnet personal.cs</code> builds straight through without pausing).</li>
+    <li><strong>Importing earlier decisions:</strong> Run <code>dotnet personal.cs import-decisions old-review-words.tsv</code> once to carry over decisions from an earlier run.</li>
+  </ul>
 
   <h3>What <code>analyze</code> Does Automatically</h3>
   <ul>
@@ -767,23 +760,23 @@ dotnet run jsonl-clean.cs -- "D:\private\exports"</code></pre>
     </li>
   </ul>
 
-  <h3>Reviewing Unknown Words in the Two Offline HTML Viewers</h3>
+  <h3>Reviewing New Unknown Words in the Two Offline HTML Viewers</h3>
   <p>
-    <code>analyze</code> writes both <code>./personal-work/review-words.tsv</code> and <code>./personal-work/review-words.data.js</code> so the two bundled HTML viewers preload your list automatically when double-clicked via <code>file://</code> (no server needed). Both share draft edits in <code>localStorage</code> and let you decide one of three actions for every unknown word:
+    <code>dotnet personal.cs</code> writes both <code>./work/review-words.tsv</code> and <code>./work/review-words.data.js</code> so the two bundled HTML viewers preload only your <strong>new</strong> unknown words automatically when double-clicked via <code>file://</code> (no server needed). Both share draft edits in <code>localStorage</code> and let you decide one of three actions for every new word:
   </p>
 
   <div class="grid-3">
     <div class="mini-card">
       <h4><span class="pill ok">KEEP</span></h4>
-      <p>Keep the word in your messages and export it to <code>approved-words.json</code> so Phase 2 pins it into your personal dictionary with exact casing.</p>
+      <p>Keep the word in your messages, remember it in <code>work/decisions.tsv</code>, and pin it into your personal dictionary with exact casing.</p>
     </div>
     <div class="mini-card">
       <h4><span class="pill warn">DROP</span></h4>
-      <p>Remove every occurrence of the typo and insert a clean segment break so surrounding words never form a false bigram across the gap.</p>
+      <p>Remove every occurrence of the typo, remember it in <code>work/decisions.tsv</code>, and insert a clean segment break so surrounding words never form a false bigram.</p>
     </div>
     <div class="mini-card">
-      <h4><span class="pill accent">MAP:&lt;target&gt;</span></h4>
-      <p>Replace the recurring typo inline with the intended word (e.g., <code>MAP:awkward</code>) <strong>without</strong> breaking the surrounding n-gram context.</p>
+      <h4><span class="pill accent">REPLACE:&lt;target&gt;</span></h4>
+      <p>Replace the recurring typo inline with the intended word (e.g., <code>REPLACE:awkward</code> or <code>MAP:awkward</code>) <strong>without</strong> breaking the surrounding n-gram context.</p>
     </div>
   </div>
 
@@ -791,58 +784,34 @@ dotnet run jsonl-clean.cs -- "D:\private\exports"</code></pre>
     <div class="mini-card">
       <h4><code>review-table.html</code> <span class="pill">Spreadsheet View</span></h4>
       <p>
-        High-density table showing 35 to 45 words per screen with context snippets, source counts, and typo hints. Filter by <code>KEEP</code>, <code>DROP</code>, <code>MAP</code>, <code>Edited</code>, <code>Near/Typo</code>, or <code>AI-Only</code>; search with <kbd>/</kbd>; navigate with <kbd>↑</kbd>/<kbd>↓</kbd>/<kbd>Space</kbd>; decide with <kbd>K</kbd>/<kbd>1</kbd> (KEEP), <kbd>D</kbd>/<kbd>2</kbd> (DROP), <kbd>M</kbd>/<kbd>3</kbd> (MAP), <kbd>Q</kbd> (quick-map to hint); save with <kbd>Ctrl+S</kbd>.
+        High-density table showing 35 to 45 words per screen with context snippets, source counts, and typo hints. Filter by <code>KEEP</code>, <code>DROP</code>, <code>REPLACE</code>, <code>Edited</code>, <code>Near/Typo</code>, or <code>AI-Only</code>; search with <kbd>/</kbd>; navigate with <kbd>↑</kbd>/<kbd>↓</kbd>/<kbd>Space</kbd>; decide with <kbd>K</kbd>/<kbd>1</kbd> (KEEP), <kbd>D</kbd>/<kbd>2</kbd> (DROP), <kbd>R</kbd>/<kbd>M</kbd>/<kbd>3</kbd> (REPLACE), <kbd>Q</kbd> (quick-replace to hint); save with <kbd>Ctrl+S</kbd>.
       </p>
     </div>
     <div class="mini-card">
       <h4><code>review-cards.html</code> <span class="pill accent">Rapid Card Triage</span></h4>
       <p>
-        Single-item "whiz mode" built for rapid keyboard triage with directional flash pulses, recent-history breadcrumbs, and instant undo. Press <kbd>Space</kbd>/<kbd>→</kbd> to accept current &amp; advance, <kbd>K</kbd>/<kbd>1</kbd> KEEP, <kbd>D</kbd>/<kbd>2</kbd> DROP, <kbd>Q</kbd> quick-MAP, <kbd>M</kbd>/<kbd>3</kbd> custom MAP, <kbd>Z</kbd> undo, <kbd>←</kbd> back, and <kbd>Ctrl+S</kbd> to save.
+        Single-item "whiz mode" built for rapid keyboard triage with directional flash pulses, recent-history breadcrumbs, and instant undo. Press <kbd>Space</kbd>/<kbd>→</kbd> to accept current &amp; advance, <kbd>K</kbd>/<kbd>1</kbd> KEEP, <kbd>D</kbd>/<kbd>2</kbd> DROP, <kbd>Q</kbd> quick-REPLACE, <kbd>R</kbd>/<kbd>M</kbd>/<kbd>3</kbd> custom REPLACE, <kbd>Z</kbd> undo, <kbd>←</kbd> back, and <kbd>Ctrl+S</kbd> to save.
       </p>
     </div>
   </div>
 
-  <h3>Applying Your Decisions</h3>
+  <h3>Finishing the Run</h3>
   <p>
-    Overwrite <code>./personal-work/review-words.tsv</code> when saving from the HTML viewer, then run <code>apply</code>:
+    Save <code>review-words.tsv</code> from the HTML viewer (either into <code>work/</code> or right next to <code>review-cards.html</code>), then run <code>dotnet personal.cs</code> again:
   </p>
   <div class="code-wrap">
     <button class="copy-btn" type="button">Copy</button>
-    <pre><code>dotnet personal-typos.cs apply</code></pre>
+    <pre><code>dotnet personal.cs</code></pre>
   </div>
-  <p>This emits two clean, structured files in <code>./personal-work/</code>:</p>
-  <ul>
-    <li><strong><code>cleaned-messages.jsonl</code>:</strong> Each surviving message becomes a bigram-safe record with language tag (<code>en</code>, <code>cs</code>, or <code>mixed</code>), source kind/weight, and segmented token arrays:
-      <code>{"ts":1700000100,"src":"signal","kind":"chat","weight":1,"lang":"cs","segments":[["myslím","že","už","půjdu"],["na","kafíčko"]]}</code>
-    </li>
-    <li><strong><code>approved-words.json</code>:</strong> All <code>KEEP</code> custom words (plus custom OOV targets from <code>MAP:&lt;target&gt;</code>) with preserved casing, counts, distinct UTC days, and per-source breakdown.</li>
-  </ul>
+  <p>This merges your decisions permanently into <code>work/decisions.tsv</code>, generates <code>work/cleaned-messages.jsonl</code> and <code>work/approved-words.json</code>, and runs Stage 5 automatically.</p>
 
   <!-- ==================== STAGE 5 ==================== -->
-  <h2 id="stage-5"><span class="step-num">STAGE 5</span> Building Your Personal Model &amp; Two Small Neural Networks</h2>
+  <h2 id="stage-5"><span class="step-num">STAGE 5</span> Building Your Final <code>output/</code> Files</h2>
   <p>
-    <code>tools/personal-build/personal-build.cs</code> takes <code>cleaned-messages.jsonl</code> and <code>approved-words.json</code> and builds all three personalization artifacts in a single multi-threaded, SIMD-accelerated (<code>Parallel.For</code> + <code>Vector&lt;float&gt;</code>) offline run.
+    <code>personal-build.cs</code> (invoked automatically as Step 4 of <code>dotnet personal.cs</code>) takes <code>work/cleaned-messages.jsonl</code> and <code>work/approved-words.json</code> and writes the three final files into <code>./output/</code> in a single multi-threaded, SIMD-accelerated (<code>Parallel.For</code> + <code>Vector&lt;float&gt;</code>) offline run.
   </p>
 
-  <h3>Copy-and-Run Setup</h3>
-  <ol>
-    <li>From the <code>phonekeeb</code> repo root, bundle the script and the 10 stock <code>engine/data/*</code> tables (~29 MiB: word lists, bigrams, trigrams, and base <code>lm-en.bin</code> / <code>lm-cs.bin</code>) into a private folder outside the repo:</li>
-  </ol>
-  <div class="code-wrap">
-    <button class="copy-btn" type="button">Copy</button>
-    <pre><code>dotnet tools/personal-build/personal-build.cs --bundle-data "D:\private\personal-build"</code></pre>
-  </div>
-  <ol start="2">
-    <li>Copy <code>cleaned-messages.jsonl</code> and <code>approved-words.json</code> from Stage 4 into <code>D:\private\personal-build\</code> (or its <code>personal-work\</code> subfolder).</li>
-    <li>Run the builder with no arguments needed:</li>
-  </ol>
-  <div class="code-wrap">
-    <button class="copy-btn" type="button">Copy</button>
-    <pre><code>cd "D:\private\personal-build"
-dotnet personal-build.cs</code></pre>
-  </div>
-
-  <h3>What Gets Built (in <code>./personal-work/</code>)</h3>
+  <h3>What Lands in <code>./output/</code></h3>
   <div class="grid-2">
     <div class="mini-card">
       <h4>1. <code>personal-model.json</code> <span class="pill ok">PersonalModel v2</span></h4>
@@ -1047,19 +1016,9 @@ dotnet personal-build.cs</code></pre>
       </thead>
       <tbody>
         <tr>
-          <td>Source Exporters &amp; Cleaner</td>
-          <td><code>tools/personal-sources-exports/</code> (<a href="https://github.com/urza/phonekeeb/pull/7">PR #7</a>)</td>
-          <td>Signal, Discord, Claude, ChatGPT single-file exporters + <code>jsonl-clean.cs</code></td>
-        </tr>
-        <tr>
-          <td>Typo Filter &amp; HTML Review</td>
-          <td><code>tools/personal-typos/</code> (<a href="https://github.com/urza/phonekeeb/pull/7">PR #7</a>)</td>
-          <td><code>personal-typos.cs</code>, <code>review-table.html</code>, <code>review-cards.html</code>, bundled <code>data/</code></td>
-        </tr>
-        <tr>
-          <td>Model &amp; Neural LM Builder</td>
-          <td><code>tools/personal-build/</code> (<a href="https://github.com/urza/phonekeeb/pull/8">PR #8</a>)</td>
-          <td><code>personal-build.cs</code>: <code>PersonalModel</code> v2 + EN/CS <code>StripedLM</code> fine-tuner &amp; evaluator</td>
+          <td>Unified Personal Pipeline</td>
+          <td><code>tools/personal/</code></td>
+          <td>Self-contained folder: <code>personal.cs</code>, <code>input/</code>, persistent <code>work/decisions.tsv</code>, <code>output/</code>, bundled <code>data/</code>, exporters, cleaner, HTML review tools, and neural builder</td>
         </tr>
         <tr>
           <td>Browser Import &amp; Storage</td>

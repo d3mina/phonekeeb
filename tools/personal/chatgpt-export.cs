@@ -24,7 +24,7 @@ for (int i = 0; i < args.Length; i++)
     string arg = args[i];
     switch (arg)
     {
-        case "-h" or "--help":
+        case "-h" or "--help" or "help":
             PrintUsage();
             return 0;
 

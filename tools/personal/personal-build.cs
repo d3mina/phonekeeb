@@ -1,3 +1,7 @@
+#:property TargetFramework=net11.0
+#:property Nullable=enable
+#:property ImplicitUsings=enable
+
 // Offline personal model builder, StripedLM output-head fine-tuner, and held-out
 // ablation evaluator (Personalization Phase 2).
 //
@@ -9,7 +13,7 @@
 //   dotnet personal-build.cs
 //
 // Bundle language data for standalone use outside the repository:
-//   dotnet tools/personal-build/personal-build.cs --bundle-data [target-folder]
+//   dotnet tools/personal/personal-build.cs --bundle-data [target-folder]
 
 using System.Buffers;
 using System.Globalization;
@@ -51,6 +55,7 @@ internal sealed class CliOptions
     public int FineTuneSteps = 16;
     public bool BenchHeads;
     public bool KeepHoldout;
+    public bool NoReadme;
     public long? NowMs;
 }
 
@@ -195,6 +200,7 @@ internal static class PersonalBuildApp
         writer.WriteLine("  --steps <count>            Joint head+lnF optimization steps at winning L2 tau (default: 16)");
         writer.WriteLine("  --bench-heads              Also benchmark dense 128x128 untied subspace head on validation");
         writer.WriteLine("  --keep-holdout             Export 90%-train artifacts without final 100% refit");
+        writer.WriteLine("  --no-readme                Do not copy README.md into --out-dir");
     }
 
     private static CliOptions ParseArgs(string[] args)
@@ -300,6 +306,9 @@ internal static class PersonalBuildApp
                     break;
                 case "--keep-holdout":
                     opts.KeepHoldout = true;
+                    break;
+                case "--no-readme":
+                    opts.NoReadme = true;
                     break;
                 case "--now-ms":
                     if (!long.TryParse(NextVal(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long ms) || ms < 0)
@@ -763,12 +772,15 @@ internal static class PersonalBuildApp
         File.WriteAllBytes(lmEnOutPath, lmEnGz);
         File.WriteAllBytes(lmCsOutPath, lmCsGz);
 
-        string srcReadme = Path.Combine(scriptDir, "README.md");
-        string dstReadme = Path.Combine(outDir, "README.md");
-        if (File.Exists(srcReadme) &&
-            !string.Equals(Path.GetFullPath(srcReadme), Path.GetFullPath(dstReadme), StringComparison.Ordinal))
+        if (!opts.NoReadme)
         {
-            File.Copy(srcReadme, dstReadme, overwrite: true);
+            string srcReadme = Path.Combine(scriptDir, "README.md");
+            string dstReadme = Path.Combine(outDir, "README.md");
+            if (File.Exists(srcReadme) &&
+                !string.Equals(Path.GetFullPath(srcReadme), Path.GetFullPath(dstReadme), StringComparison.Ordinal))
+            {
+                File.Copy(srcReadme, dstReadme, overwrite: true);
+            }
         }
 
         // Re-verify exported binaries load cleanly and match vocabFnv.

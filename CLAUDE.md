@@ -61,9 +61,9 @@ that file before design work.
   of `tools/bench-predict.mjs`; vocabulary size is a latency question
   first, so both harnesses split the numbers by prefix length), and
   `qwerty.html`/`qwerty.js` (standalone physical-keyboard playground
-  over `engine/`). `personalization-guide.html` documents the offline
-  `.NET 11` personal-corpus pipeline (`tools/personal-sources-exports/`,
-  `tools/personal-typos/`, `tools/personal-build/`). The dictionary page keeps every mutation in
+  over `engine/`). `personalization-guide.html` documents the offline,
+  self-contained `.NET 11` personal-corpus pipeline in `tools/personal/`
+  (`personal.cs`, `input/`, persistent `work/decisions.tsv`, and `output/`). The dictionary page keeps every mutation in
   `PersonalModel` (`engine/prediction.js`, re-exported with
   `findTypoSuspects` from `engine/index.js`) so the editing rules port to
   Swift with the model; the page only decides what to show. The keyboard page

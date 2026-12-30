@@ -363,12 +363,13 @@
     }
   </style>
   <script src="./personal-work/review-words.data.js"></script>
+  <script src="./work/review-words.data.js"></script>
   <script src="./review-words.data.js"></script>
 </head>
 <body>
   <div class="topbar">
     <span class="title">TSV Table Editor</span>
-    <button class="btn" id="btnOpen" title="Open review-words.tsv from disk">Open TSV</button>
+    <button class="btn" id="btnOpen" title="Open review-words.tsv or work/decisions.tsv from disk">Open TSV</button>
     <input type="file" id="fileInput" accept=".tsv,text/tab-separated-values,text/plain" hidden>
     <button class="btn btn-primary" id="btnSave" title="Save edited review-words.tsv (Ctrl+S)">Save TSV (Ctrl+S)</button>
     <button class="btn" id="btnCopy" title="Copy full TSV to clipboard">Copy TSV</button>
@@ -378,7 +379,7 @@
       <button class="filter-btn active" data-filter="all">All</button>
       <button class="filter-btn" data-filter="keep">KEEP</button>
       <button class="filter-btn" data-filter="drop">DROP</button>
-      <button class="filter-btn" data-filter="map">MAP</button>
+      <button class="filter-btn" data-filter="map">REPLACE</button>
       <button class="filter-btn" data-filter="modified">Edited</button>
       <button class="filter-btn" data-filter="hinted">Near/Typo</button>
       <button class="filter-btn" data-filter="ai">AI-Only</button>
@@ -391,7 +392,7 @@
   </div>
 
   <div class="subbar">
-    <span>Keys: <span class="kbd">Up/Down</span> or <span class="kbd">Space</span> nav &middot; <span class="kbd">K</span>/<span class="kbd">1</span> KEEP &middot; <span class="kbd">D</span>/<span class="kbd">2</span> DROP &middot; <span class="kbd">M</span>/<span class="kbd">3</span> MAP &middot; <span class="kbd">Q</span> quick-MAP hint &middot; <span class="kbd">/</span> search &middot; <span class="kbd">Ctrl+S</span> save</span>
+    <span>Keys: <span class="kbd">Up/Down</span> or <span class="kbd">Space</span> nav &middot; <span class="kbd">K</span>/<span class="kbd">1</span> KEEP &middot; <span class="kbd">D</span>/<span class="kbd">2</span> DROP &middot; <span class="kbd">R</span>/<span class="kbd">M</span>/<span class="kbd">3</span> REPLACE &middot; <span class="kbd">Q</span> quick-REPLACE hint &middot; <span class="kbd">/</span> search &middot; <span class="kbd">Ctrl+S</span> save</span>
     <span class="bulk-bar" id="bulkBar">
       <span id="bulkCount">0 selected</span>
       <button class="act-pill on-keep" id="bulkKeep">Set KEEP</button>
@@ -401,10 +402,10 @@
   </div>
 
   <div id="emptyState" class="empty-state" hidden>
-    <h2>Load review-words.tsv</h2>
-    <p>Click <strong>Open TSV</strong> or drag and drop <code>personal-work/review-words.tsv</code> anywhere on this window.<br>
-    (Re-running <code>dotnet personal-typos.cs analyze</code> also writes <code>review-words.data.js</code> so this page preloads automatically.)</p>
-    <button class="btn btn-primary" id="btnOpenHero">Open review-words.tsv</button>
+    <h2 id="emptyTitle">Load review-words.tsv</h2>
+    <p id="emptyDesc">Click <strong>Open TSV</strong> or drag and drop <code>work/review-words.tsv</code> (or <code>work/decisions.tsv</code>) anywhere on this window.<br>
+    (Running <code>dotnet personal.cs</code> writes <code>work/review-words.data.js</code> so new words preload automatically.)</p>
+    <button class="btn btn-primary" id="btnOpenHero">Open TSV</button>
   </div>
 
   <div class="table-wrap" id="tableWrap" hidden>
@@ -482,8 +483,9 @@
 
       function parseActionString(raw) {
         const t = (raw || '').trim();
-        if (/^MAP:/i.test(t)) {
-          return { kind: 'MAP', mapTarget: t.slice(4).trim() };
+        const m = /^(?:MAP|REPLACE):(.*)$/i.exec(t);
+        if (m) {
+          return { kind: 'MAP', mapTarget: m[1].trim() };
         }
         if (/^DROP$/i.test(t)) {
           return { kind: 'DROP', mapTarget: '' };
@@ -566,11 +568,12 @@
       }
 
       function serializeTsv() {
-        const out = [...headerComments, 'action\tword\tcount\tdays\tsources\thint\tsample'];
+        const filteredHeaders = headerComments.filter((h) => !/^#\s*status:\s*reviewed\b/i.test(h.trim()));
+        const out = ['# status: reviewed', ...filteredHeaders, 'action\tword\tcount\tdays\tsources\thint\tsample'];
         const keepBlock = rows.filter((r) => r.kind !== 'DROP');
         const dropBlock = rows.filter((r) => r.kind === 'DROP');
         if (keepBlock.length) {
-          out.push('# --- KEEP and MAP decisions ---');
+          out.push('# --- KEEP and REPLACE/MAP decisions ---');
           for (const r of keepBlock) {
             out.push([formatAction(r), r.word, r.count, r.days, r.sources, r.hint, r.sample].join('\t'));
           }
@@ -638,7 +641,7 @@
           all: `All (${rows.length})`,
           keep: `KEEP (${keepC})`,
           drop: `DROP (${dropC})`,
-          map: `MAP (${mapC})`,
+          map: `REPLACE (${mapC})`,
           modified: `Edited (${modC})`,
           hinted: `Near/Typo (${hintC})`,
           ai: `AI-Only (${aiC})`,
@@ -649,19 +652,31 @@
           btn.classList.toggle('active', k === activeFilter);
         }
 
+        const remCount = Number(window.__REVIEW_META__?.rememberedCount || 0);
+        const remSuffix = remCount > 0 ? ` · ${remCount} remembered` : '';
+
         if (!rows.length) {
-          statusPill.textContent = 'No file loaded';
-          statusPill.className = 'status-pill';
+          if (remCount > 0) {
+            statusPill.textContent = `0 new words${remSuffix}`;
+            statusPill.className = 'status-pill saved';
+            document.getElementById('emptyTitle').textContent = 'All caught up: 0 new words to review';
+            document.getElementById('emptyDesc').innerHTML =
+              `<strong>${remCount}</strong> previous KEEP / DROP / REPLACE decisions are remembered in <code>work/decisions.tsv</code>.<br>` +
+              `Click <strong>Open TSV</strong> if you want to inspect or edit <code>work/decisions.tsv</code>.`;
+          } else {
+            statusPill.textContent = 'No file loaded';
+            statusPill.className = 'status-pill';
+          }
           return;
         }
         if (justSaved) {
-          statusPill.textContent = `Saved (${rows.length} rows, ${modC} edited)`;
+          statusPill.textContent = `Saved (${rows.length} new, ${modC} edited${remSuffix})`;
           statusPill.className = 'status-pill saved';
         } else if (modC > 0) {
-          statusPill.textContent = `${modC} unsaved edits (draft cached)`;
+          statusPill.textContent = `${modC} unsaved edits (${rows.length} new${remSuffix})`;
           statusPill.className = 'status-pill dirty';
         } else {
-          statusPill.textContent = `${rows.length} rows loaded`;
+          statusPill.textContent = `${rows.length} new rows${remSuffix}`;
           statusPill.className = 'status-pill';
         }
 
@@ -763,7 +778,7 @@
             <div class="act-group">
               <button class="act-pill${keepOn}" data-act="KEEP" data-id="${r.idx}">KEEP</button>
               <button class="act-pill${dropOn}" data-act="DROP" data-id="${r.idx}">DROP</button>
-              <button class="act-pill${mapOn}" data-act="MAP" data-id="${r.idx}">MAP</button>
+              <button class="act-pill${mapOn}" data-act="MAP" data-id="${r.idx}" title="Replace occurrences with target word (R / M / 3)">REPLACE</button>
               ${mapExtra}
             </div>
           </td>
@@ -1145,7 +1160,7 @@
           e.preventDefault();
           setRowAction(cur, 'DROP');
           setActivePos(activeVisiblePos + 1);
-        } else if (!e.repeat && (e.key === '3' || e.key.toLowerCase() === 'm')) {
+        } else if (!e.repeat && (e.key === '3' || e.key.toLowerCase() === 'm' || e.key.toLowerCase() === 'r')) {
           e.preventDefault();
           setRowAction(cur, 'MAP', null, true);
         } else if (!e.repeat && e.key.toLowerCase() === 'q' && cur.hintTarget) {
