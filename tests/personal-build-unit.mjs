@@ -413,8 +413,11 @@ try {
   const lmEnPersonalPath = path.join(outDir, 'lm-en.personal.bin');
   const lmCsPersonalPath = path.join(outDir, 'lm-cs.personal.bin');
 
-  check('emits personal-model.json, lm-en.personal.bin, and lm-cs.personal.bin',
-    existsSync(pmJsonPath) && existsSync(lmEnPersonalPath) && existsSync(lmCsPersonalPath));
+  check('emits personal-model.json, lm-en.personal.bin, lm-cs.personal.bin, and README.md',
+    existsSync(pmJsonPath)
+      && existsSync(lmEnPersonalPath)
+      && existsSync(lmCsPersonalPath)
+      && existsSync(path.join(outDir, 'README.md')));
 
   const pmRawText = readFileSync(pmJsonPath, 'utf8');
   const pmSizeBytes = statSync(pmJsonPath).size;

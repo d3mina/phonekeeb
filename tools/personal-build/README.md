@@ -1,33 +1,136 @@
-# Standalone Personal Model and Neural LM Builder (`tools/personal-build/`)
+# Personal Model and Neural LM Guide (`tools/personal-build/`)
 
-This tool builds personalized n-gram and neural language model files from the cleaned corpus produced by `tools/personal-typos/`. It runs as a single-file `.NET 11` app (`personal-build.cs`) with zero NuGet packages and zero external binaries.
+This guide documents both the offline `.NET 11` builder (`personal-build.cs`) and the three personal prediction files it produces (`personal-model.json`, `lm-en.personal.bin`, and `lm-cs.personal.bin`). Keep a copy of this `README.md` next to your generated files as a reference for future updates (`personal-build.cs` also copies it into `./personal-work/` automatically).
 
-## Outputs
+## Generated Files
 
-One local run reads `cleaned-messages.jsonl` and `approved-words.json` and writes three files to `./personal-work/`:
+One local run reads `cleaned-messages.jsonl` and `approved-words.json` (produced by `tools/personal-typos/`) and writes three files into `./personal-work/`:
 
-1. `personal-model.json`: A cap-safe, recency-weighted, English-and-Czech-balanced `PersonalModel` v2 JSON file ready for one-click import on `dictionary.html`.
-2. `lm-en.personal.bin` and `lm-cs.personal.bin`: L2-regularized `StripedLM` `MLM1` weight binaries fine-tuned on your personal register with zero extra runtime bytes.
-3. A numeric-only chronological held-out benchmark table on stdout (newest 10% English and newest 10% Czech evaluated separately).
+1. `personal-model.json`: Your personal n-gram dictionary and custom word store (`PersonalModel` v2).
+2. `lm-en.personal.bin` and `lm-cs.personal.bin`: Your fine-tuned English and Czech `StripedLM` neural language model binaries (`MLM1` format, `0` extra runtime bytes).
+3. A numeric-only chronological held-out benchmark report on stdout (and optional `--report-json`) evaluating your newest 10% English and newest 10% Czech messages separately.
 
-## Standalone Copy-and-Run Workflow
+---
 
-1. Bundle the ten `engine/data/*` tables (`words-*.js`, `words-ext-*.js`, `bigrams-*.js`, `trigrams-*.js`, `lm-*.bin`) into a private folder outside the repository:
-   ```bash
-   dotnet tools/personal-build/personal-build.cs --bundle-data /path/to/private-personal-build
-   ```
-   To populate `./data/` inside `tools/personal-build/` before copying the folder manually, omit the target path:
-   ```bash
-   dotnet tools/personal-build/personal-build.cs --bundle-data
-   ```
-2. Copy `cleaned-messages.jsonl` and `approved-words.json` (from `personal-typos.cs apply`) into that folder or into its `./personal-work/` subfolder.
-3. Run the builder with no path flags:
-   ```bash
-   dotnet personal-build.cs
-   ```
-4. Open `dictionary.html` in the browser or installed PWA, tap the gear button, import `personal-model.json` (`Import file`), and import `lm-en.personal.bin` and `lm-cs.personal.bin` (`Import EN .bin` and `Import CS .bin`).
+## 1. What Is Inside `personal-model.json`
 
-## Command-Line Options
+`personal-model.json` stores exact-count word and phrase statistics (`PersonalModel` v2 in `engine/prediction.js`). It contains 10 top-level JSON fields in this order:
+
+1. `"v": 2`: Store schema version.
+2. `"day"`: UTC day number since `1970-01-01` (for example `20817`). The live keyboard uses this timestamp to halve old counts once every 30 days (`ageIfDue()`) so unused habits fade over time.
+3. `"weight"`: Validation-tuned blend ratio in `[0.05, 0.85]` (for example `0.45`, mixing `45%` personal probability with `55%` general static + neural probability; default is `0.30` when omitted).
+4. `"uni"` (**Unigrams**, up to `18,000` words): `{ "word": count }`. How often you use each word, weighted by message recency (`540-day` half-life), source weight (`1.0` chat, `0.5` AI), and automatic Czech rebalancing (`--cs-share 0.40`). Integer counts are rescaled so `sum(uni)` targets `35,000`, leaving `15,000` tokens of live typing headroom below the `50,000`-token `DECAY_LIMIT`.
+5. `"seen"` (**Last-seen day**): `{ "word": dayNumber }`. Halfway down the JSON file, the word list repeats with 5-digit integers around `19500..20900`. Those integers are not frequencies: each one is the UTC day index when you last typed that word, used by `dictionary.html` to display when a word was last seen.
+6. `"bi"` (**Bigrams**, up to `45,000` pairs): `{ "prevWord": { "nextWord": count } }`. Two-word transitions accumulated strictly within contiguous message segments (never bridging across stripped URLs, code blocks, or dropped typos). This map also contains the special key `"\u0001"` (`SENT_START`), which records the words you use to open a new message.
+7. `"tri"` (**Trigrams**, up to `45,000` pairs): `{ "word1 word2": { "word3": count } }`. Three-word phrase transitions.
+8. `"blocked"`: `[]`. Words you explicitly ban on `dictionary.html` so the keyboard never suggests or re-learns them.
+9. `"pinned"`: Your approved custom words from `approved-words.json` (preserving exact casing such as `iPhone`, `OpenAI`, or `OSN`). Pinned words hold a minimum count floor of `3` (`PIN_COUNT`) so 30-day and 50,000-token decay sweeps never delete them. Unpinned recurring out-of-vocabulary words hold an initial floor of `2` (`PERSONAL_MIN_COUNT`) so they enroll immediately as candidates.
+10. `"log"`: `[]`. During live typing on the keyboard, this array keeps your last 500 committed words (`[word, prevWord, timestampMs]`) for the **Recent** view on `dictionary.html`. The offline builder writes an empty array `[]` so readable chat lines are not stored inside `personal-model.json`.
+
+---
+
+## 2. What Are `lm-en.personal.bin` and `lm-cs.personal.bin`
+
+These files are compact, 8-bit quantized, word-level **6-layer causal Transformer** language models (`StripedLM` in `engine/mini-lm.js`):
+- `lm-en.personal.bin`: `20,479` English words, `3.83M` parameters, `~3.5 MiB` gzipped `INT8`.
+- `lm-cs.personal.bin`: `32,767` Czech words, `5.41M` parameters, `~5.0 MiB` gzipped `INT8`.
+
+### How `StripedLM` compares to a chat LLM or GPT
+
+- **Same Transformer family at `1,000x` to `100,000x` smaller scale**: Like modern GPT and Llama models, `StripedLM` uses 6 causal layers with grouped-query self-attention (`RoPE` rotary embeddings, 4 query heads, 2 key/value heads, hidden dimension `128`), `SwiGLU` feed-forward networks (`384` intermediate width), and `RMSNorm`. Each layer adds a `4-token` causal depthwise `conv1d` branch ("striped" hybrid) for local word-order sharpness, and word embeddings fold in a `32,768`-bucket character 3-to-5-gram morphology table (`MorphBag`) so the network recognizes Czech inflections.
+- **Built only for fast next-word scoring, not chat**: It has no world knowledge, reasoning, or instruction-following behavior. Its sole task is reading up to the last **48 words and punctuation marks** (`<bos>`, `<num>`, `.`, `,`, `?`, `!`) and scoring the probability of the next word in **~3 milliseconds** in plain browser JavaScript on a phone CPU (zero WebGPU or WebAssembly required).
+- **Whole-word vocabulary instead of BPE subwords**: Chat LLMs split words into subword tokens, which makes scoring 400,000 dictionary completions on every keystroke slow. `StripedLM` predicts whole words directly (plus a calibrated `<unk>` bucket at `ID = 0` that distributes remaining probability mass across the `75,000` EN and `400,000` CS extension dictionary tails). The Transformer runs once when you commit a word; while you type letters of the next word, each keystroke is an `O(1)` `Float32Array` lookup (`< 0.02 ms`).
+- **Why it pairs with `personal-model.json`**: N-grams (`uni`, `bi`, `tri`) memorize your exact custom words and 2-to-3-word phrases, but cannot see past two previous words. `StripedLM` tracks sentence topic and Czech grammatical case or gender agreement up to 48 tokens back.
+- **Base training vs personal fine-tuning**:
+  1. **Base `.bin` (`engine/data/lm-{en,cs}.bin`)**: Trained from scratch on conversational OpenSubtitles slices so the 6 internal layers learn general English and Czech grammar and word geometry.
+  2. **Personal `.personal.bin` (`personal-build.cs`)**: Freezes the 6 internal Transformer layers and `INT8` embeddings (preventing catastrophic forgetting of general words), runs your training messages through that frozen backbone, and fine-tunes the **final output head** (`headBias[V]`, `lnF[128]`, and `<unk>` tail calibration) with an L2 penalty (`tau`) anchored to the base weights. Validation-loss regression guards ensure stock weights are kept unchanged if validation loss does not improve.
+
+---
+
+## 3. How to Load the Files Into the Keyboard
+
+All three files stay strictly local in your browser (`localStorage` for `personal-model.json`, `IndexedDB` database `phonekeeb.personalLm` for the two `.bin` files) and are never uploaded to any server.
+
+1. Open the keyboard app (`https://urza.github.io/phonekeeb/` or `http://localhost:8080/`), tap the gear button (**Settings**) at the top right, and tap **Learned words** (this opens `dictionary.html`).
+2. On the **Learned** page, tap the gear button (`⚙`) at the top right to open **Your data**.
+3. Load `personal-model.json`:
+   - Tap **Import file** to replace the browser's current personal dictionary, OR tap **Merge file** to add onto words already learned or pinned on that device.
+4. Under **Personal neural LM**:
+   - Tap **Import EN .bin** and select `lm-en.personal.bin`.
+   - Tap **Import CS .bin** and select `lm-cs.personal.bin`.
+5. Confirm the header stats line ends with `lm:personal` and the status line reads `EN personal (...) · CS personal (...)`, then tap the back arrow (`←`) to return to the keyboard.
+
+To revert to the shipped neural models at any time, tap **Reset neural .bin** in the same panel.
+
+---
+
+## 4. How to Update in the Future (After Months or a Year of Typing)
+
+### A. Day-to-day learning and moving to a new phone (no rebuild needed)
+
+While you type on the keyboard, `PersonalModel` continues learning new words, bigrams, and trigrams automatically:
+- Every 30 days, counts halve once so old habits fade (`pinned` words stay protected at count `>= 3`).
+- If live typing pushes total tokens past `50,000`, counts halve automatically to stay bounded.
+
+To back up your live phone edits or move everything to a new phone or browser without re-running the offline pipeline:
+1. On your current phone, open **Settings -> Learned words** (`dictionary.html`), tap `⚙`, and tap **Download** to save your live `personal-words-YYYY-MM-DD.json`.
+2. On the new device, open `dictionary.html` -> `⚙`, tap **Import file** with that downloaded `.json`, and import your saved `lm-en.personal.bin` and `lm-cs.personal.bin`.
+
+### B. Annual or periodic full rebuild from newer chat exports
+
+When you have months or a year of new Signal, Discord, Claude, or ChatGPT messages and want to refresh both `personal-model.json` and the neural `.personal.bin` weights:
+
+1. **Save your phone's manual pins and blocks first**:
+   - Open `dictionary.html` -> `⚙` on your phone and tap **Download** to save `phone-backup.json`. This file preserves any custom words you manually pinned or typos you blocked on the phone over the year.
+2. **Export and scrub your new messages (`tools/personal-sources-exports/`)**:
+   - Run the `.NET 11` exporters (`signal-export.cs`, `discord-export.cs`, `claude-export.cs`, `chatgpt-export.cs`) on your new exports and run `jsonl-clean.cs` to scrub PII, secrets, URLs, and code blocks.
+   - Keep your older cleaned `.jsonl` files alongside the new ones: `personal-build.cs` weights every message by `exp(-ageDays * ln(2) / 540)`, so your newest year automatically receives top weight (`1.0x .. 0.63x`) while multi-year-old habits fade smoothly without abrupt cutoffs.
+3. **Update typo filtering and approved words (`tools/personal-typos/`)**:
+   - Place all `*.jsonl` files into your private `personal-typos` folder and run `dotnet personal-typos.cs analyze`.
+   - Carry over your previous `KEEP`, `DROP`, and `MAP:` decisions from your saved `review-words.tsv` (or review only newly recurring OOV words in `review-table.html` / `review-cards.html`), save `review-words.tsv`, and run `dotnet personal-typos.cs apply` to emit fresh `cleaned-messages.jsonl` and `approved-words.json`.
+4. **Rebuild the three personal files (`tools/personal-build/`)**:
+   - Copy the updated `cleaned-messages.jsonl` and `approved-words.json` into your private `personal-build` folder (next to `personal-build.cs`) and run:
+     ```bash
+     dotnet personal-build.cs
+     ```
+5. **Load the refreshed files onto your phone**:
+   - Open `dictionary.html` -> `⚙`.
+   - To preserve manual pins, blocks, and recent phone typing from `phone-backup.json`: tap **Import file** and pick the new `personal-model.json`, then tap **Merge file** and pick `phone-backup.json` (or simply tap **Merge file** with the new `personal-model.json` directly on top of your live store). `PersonalModel.merge()` keeps all blocked and pinned rules intact, sums counts, adopts the newly tuned `weight`, and halves counts if total tokens exceed `50,000`.
+   - Tap **Import EN .bin** (`lm-en.personal.bin`) and **Import CS .bin** (`lm-cs.personal.bin`) to overwrite the previous neural binaries in `IndexedDB`.
+
+### C. Updating if `phonekeeb` upgrades its shipped base vocabulary
+
+Each `.personal.bin` header stores an `FNV-1a` checksum (`vocabChecksum`) of the base `engine/data/words-*.js` vocabulary it was fine-tuned against:
+- If a future `phonekeeb` release updates `engine/data/words-*.js` or `engine/data/lm-{en,cs}.bin`, the keyboard will **never break**: `main.js` catches the checksum mismatch per language and falls back cleanly to the new stock `lm-{en,cs}.bin` while keeping `personal-model.json` active.
+- To rebuild matching `.personal.bin` files (no chat re-export needed):
+  1. In the updated `phonekeeb` repository, refresh the bundled tables:
+     ```bash
+     dotnet tools/personal-build/personal-build.cs --bundle-data /path/to/your-private-personal-build
+     ```
+  2. In `/path/to/your-private-personal-build`, re-run `dotnet personal-build.cs` against your existing `cleaned-messages.jsonl` and `approved-words.json`.
+  3. Re-import the new `lm-en.personal.bin` and `lm-cs.personal.bin` on `dictionary.html`.
+
+---
+
+## 5. Standalone Setup and Command-Line Reference
+
+### Create or refresh a self-contained folder outside the repository
+
+From the `phonekeeb` repository root:
+
+```bash
+dotnet tools/personal-build/personal-build.cs --bundle-data /path/to/private-personal-build
+```
+
+(Omitting the target path populates `./tools/personal-build/data/` in place so you can copy the `tools/personal-build/` folder manually.)
+
+Drop `cleaned-messages.jsonl` and `approved-words.json` next to `personal-build.cs` in that folder and run:
+
+```bash
+dotnet personal-build.cs
+```
+
+### Command-line options
 
 ```bash
 dotnet tools/personal-build/personal-build.cs \
@@ -49,13 +152,8 @@ dotnet tools/personal-build/personal-build.cs \
   [--keep-holdout]
 ```
 
-## Modeling and Evaluation Rules
-
-1. **Per-language chronological 90/10 split**: Messages sort chronologically by `ts`. English (`en`), Czech (`cs`), and code-switched (`mixed`) messages split separately into oldest 90% train and newest 10% held-out test (with an inner chronological 80/10 validation split inside the 90% train slice). High English volume never masks Czech metrics. After printing the strict 90/10 held-out benchmark, the tool refits the exported files on 100% of the messages unless `--keep-holdout` is set.
-2. **Segment-safe `PersonalModel` v2 seeding**: Unigram, bigram, and trigram counts accumulate strictly inside contiguous `segments: string[][]` arrays, never across removed code, URLs, or dropped typos. `SENT_START` (`\u0001`) attaches only to the first token of the first segment of a message. Counts weight each message by `message.weight` (`1.0` for chat, `0.5` for AI prompts) multiplied by `exp(-ageDays * ln(2) / halfLifeDays)` (`540` days default).
-3. **Bilingual mass balancing and cap safety**: When English dominates message volume (such as 9:1 EN-to-CS), Czech segment weights boost automatically toward `--cs-share 0.40` so Czech unigrams and message starts are not diluted. All valid words in `approved-words.json` enter `pinned` with explicit casing preserved (`iPhone`, `OpenAI`, `OSN`) and a count floor of `3`, while recurring unpinned OOV words keep a count floor of `2`. Counts prune to `<= 18,000` unigrams and `<= 45,000` bigram and trigram pairs, rescale to `--target-tokens 35000` (leaving `15,000` tokens of live typing headroom below `DECAY_LIMIT = 50000`), and store the validation-selected blend `weight` directly in `personal-model.json`.
-4. **L2-anchored `StripedLM` output-head fine-tuning**: Multi-threaded `.NET 11` (`Parallel.For` and `System.Numerics.Vector<float>`) pre-schedules up to `--max-neural-tokens` chronologically strided positions per split before running the frozen 6-layer `StripedLM` backbone sequentially for English then Czech, deduplicating true message-start `[<bos>]` tokens. It sweeps L2 regularization (`tau`) across `HeadBias[V]` and `LnF[128]` anchored to the base OpenSubtitles weights, skips neural updates whenever validation loss does not improve, calibrates `<unk>` (`ID = 0`) for custom and extension-tail words, and exports gzipped `MLM1` v1 binaries verified by FNV-1a `vocabChecksum`.
+Use `dotnet personal-build.cs help` to print CLI options (note: `--help` invokes `dotnet run`'s own help).
 
 ## Privacy Boundary
 
-Stdout and stderr print aggregate numeric metrics only. Zero personal words, dictionary keys, or message snippets are printed to the terminal or written to `--report-json`.
+Stdout, stderr, and `--report-json` emit aggregate numeric metrics only. Zero personal words, dictionary keys, or message snippets are printed to the terminal.
