@@ -351,6 +351,59 @@ public abstract class OverlayWindowBase : Window
         return root;
     }
 
+    // Compact, zero-focus-steal "x" snooze button placed on overlays as a mouse alternative
+    // to double-Esc (temporarily snoozes qtype in the current app; Alt+Space wakes it back up).
+    protected static Border BuildSnoozeCloseButton(
+        Func<ThemePalette> getPalette,
+        Action onSnooze,
+        out TextBlock glyphLabel)
+    {
+        var palette = getPalette();
+        var txt = new TextBlock
+        {
+            Text = "×",
+            FontSize = 13,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = palette.TextMutedBrush,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, -1, 0, 0),
+        };
+        glyphLabel = txt;
+
+        var btn = new Border
+        {
+            Width = 19,
+            Height = 19,
+            CornerRadius = new CornerRadius(6),
+            Background = MediaBrushes.Transparent,
+            VerticalAlignment = VerticalAlignment.Center,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            ToolTip = "Snooze in this app (Esc, Esc · Alt+Space to wake)",
+            Child = txt,
+        };
+
+        btn.MouseEnter += (_, _) =>
+        {
+            var p = getPalette();
+            btn.Background = p.HoverBrush;
+            txt.Foreground = p.TextStrongBrush;
+        };
+        btn.MouseLeave += (_, _) =>
+        {
+            var p = getPalette();
+            btn.Background = MediaBrushes.Transparent;
+            txt.Foreground = p.TextMutedBrush;
+        };
+        btn.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            onSnooze();
+        };
+
+        return btn;
+    }
+
     // Brief floating launch toast confirming which prototype started and its basic controls.
     public static void ShowLaunchToast(string title, string subtitle, ThemePalette palette, MediaColor accentColor)
     {

@@ -19,7 +19,8 @@ public sealed record CaretProbeResult(
     bool IsPassword,
     string? ContextBeforeCaret,
     IntPtr ForegroundHwnd,
-    string ProcessName);
+    string ProcessName,
+    bool FocusElementChanged = false);
 
 // Dedicated background worker for UI Automation + Win32 caret probing.
 // Never runs on the keyboard hook or UI thread so hung third-party apps
@@ -44,6 +45,7 @@ public sealed class CaretAndContextTracker : IDisposable
     private volatile bool _disposed;
     private volatile bool _wantContextSync;
     private volatile CaretProbeResult? _latest;
+    private string _lastFocusRuntimeKey = "";
 
     public event Action<CaretProbeResult>? ProbeUpdated;
 
@@ -118,7 +120,7 @@ public sealed class CaretAndContextTracker : IDisposable
 
             try
             {
-                var result = ProbeNow(syncCtx);
+                var result = ProbeNow(syncCtx, ref _lastFocusRuntimeKey);
                 _latest = result;
                 ProbeUpdated?.Invoke(result);
             }
@@ -129,7 +131,7 @@ public sealed class CaretAndContextTracker : IDisposable
         }
     }
 
-    private static CaretProbeResult ProbeNow(bool includeContext)
+    private static CaretProbeResult ProbeNow(bool includeContext, ref string lastFocusKey)
     {
         IntPtr fg = Win32Interop.GetForegroundWindow();
         string procName = Win32Interop.GetForegroundProcessName(fg);
@@ -150,23 +152,22 @@ public sealed class CaretAndContextTracker : IDisposable
         // Tier 1: Classic Win32 GetGUIThreadInfo (sub-0.1ms, works in Win32/Notepad/dialogs).
         if (TryGetWin32Caret(fg, monitor, out double wX, out double wY, out double wH))
         {
-            // Still check UIA quickly for password field / optional context sync.
             bool uiaPwd = false;
             string? uiaCtx = null;
-            TryProbeUia(includeContext, monitor, out _, out _, out _, out _, out uiaPwd, out uiaCtx);
+            TryProbeUia(includeContext, monitor, ref lastFocusKey, out _, out _, out _, out _, out uiaPwd, out uiaCtx, out bool focusChanged1);
             return new CaretProbeResult(
                 !uiaPwd, wX, wY, wH, fallbackX, fallbackY,
                 monitor.Left, monitor.Top, monitor.Right, monitor.Bottom,
-                uiaPwd, uiaCtx, fg, procName);
+                uiaPwd, uiaCtx, fg, procName, focusChanged1);
         }
 
         // Tier 2: Windows UI Automation (Chrome, Edge, Discord, VS Code, Electron, Word, Win11 Notepad).
-        if (TryProbeUia(includeContext, monitor, out bool hasCaret, out double uX, out double uY, out double uH, out bool isUiaPwd, out string? ctx))
+        if (TryProbeUia(includeContext, monitor, ref lastFocusKey, out bool hasCaret, out double uX, out double uY, out double uH, out bool isUiaPwd, out string? ctx, out bool focusChanged2))
         {
             return new CaretProbeResult(
                 hasCaret && !isUiaPwd, uX, uY, uH, fallbackX, fallbackY,
                 monitor.Left, monitor.Top, monitor.Right, monitor.Bottom,
-                isUiaPwd, ctx, fg, procName);
+                isUiaPwd, ctx, fg, procName, focusChanged2);
         }
 
         return new CaretProbeResult(
@@ -231,23 +232,42 @@ public sealed class CaretAndContextTracker : IDisposable
     private static bool TryProbeUia(
         bool includeContext,
         Win32Interop.RECT monitor,
+        ref string lastFocusKey,
         out bool hasCaret,
         out double x,
         out double y,
         out double height,
         out bool isPassword,
-        out string? contextBefore)
+        out string? contextBefore,
+        out bool focusElementChanged)
     {
         hasCaret = false;
         x = y = 0;
         height = 20;
         isPassword = false;
         contextBefore = null;
+        focusElementChanged = false;
 
         try
         {
             var focused = AutomationElement.FocusedElement;
             if (focused is null) return false;
+
+            try
+            {
+                int[]? rid = focused.GetRuntimeId();
+                if (rid is { Length: > 0 })
+                {
+                    string key = string.Join('.', rid);
+                    if (lastFocusKey.Length > 0 && key != lastFocusKey)
+                        focusElementChanged = true;
+                    lastFocusKey = key;
+                }
+            }
+            catch
+            {
+                // RuntimeId is optional across some providers.
+            }
 
             if (focused.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty, true) is bool pwd && pwd)
             {

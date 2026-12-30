@@ -27,6 +27,14 @@ public sealed record FeedbackToastEvent(
     string Hint,
     bool IsPositive);
 
+public sealed record SnoozedAppInfo(
+    string ProcessName,
+    uint ProcessId,
+    DateTime ExpiresUtc)
+{
+    public TimeSpan Remaining => ExpiresUtc > DateTime.UtcNow ? (ExpiresUtc - DateTime.UtcNow) : TimeSpan.Zero;
+}
+
 public sealed class TypingCoordinator : IDisposable
 {
     private const int MaxLookbackTrailingChars = 48;
@@ -73,10 +81,15 @@ public sealed class TypingCoordinator : IDisposable
     };
 
     private readonly HashSet<string> _excludedProcesses = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SnoozedAppInfo> _snoozedApps = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _excludeLock = new();
     private readonly HashSet<uint> _swallowedVks = [];
     private readonly object _swallowLock = new();
     private readonly HashSet<string> _suppressedAutoFixWords = new(StringComparer.OrdinalIgnoreCase);
+
+    private volatile ShortcutConfig _shortcutConfig = new();
+    private volatile CompiledShortcuts _shortcuts = new ShortcutConfig().Compile();
+    private long _lastEscPressTick;
 
     // Fast volatile flags read inside WH_KEYBOARD_LL without locking or COM calls.
     private volatile int _predictionLimit;
@@ -89,6 +102,8 @@ public sealed class TypingCoordinator : IDisposable
     private volatile bool _overlayVisible;
     private volatile bool _isPassword;
     private volatile bool _isExcludedApp;
+    private volatile bool _isSnoozedApp;
+    private volatile bool _suppressNextExternalContextSync;
     private volatile int _currentSuggestionCount;
     private volatile bool _hasActionableTop;
     private volatile bool _spaceAutoFixPending;
@@ -134,6 +149,8 @@ public sealed class TypingCoordinator : IDisposable
 
     public bool IsPaused => _paused;
     public bool IsCurrentAppExcluded => _isExcludedApp;
+    public bool IsCurrentAppSnoozed => _isSnoozedApp;
+    public ShortcutConfig Shortcuts => _shortcutConfig;
     public string CurrentForegroundProcess => _currentForegroundProcess;
     public string LastTargetProcess => _lastTargetProcess;
     public bool AutoFixOnSpace => _autoFixOnSpace;
@@ -173,6 +190,8 @@ public sealed class TypingCoordinator : IDisposable
     public event Action<FinishedWordInspection>? UnknownWordCommitted;
     public event Action<FeedbackToastEvent>? FeedbackToastRequested;
     public event Action? PersonalOverridesChanged;
+    public event Action? SnoozeStateChanged;
+    public event Action<bool>? ActiveTargetSuppressedChanged;
 
     public TypingCoordinator(
         Dispatcher dispatcher,
@@ -271,7 +290,7 @@ public sealed class TypingCoordinator : IDisposable
 
     public void ToggleEmojiMode()
     {
-        if (_paused || _isPassword || _isExcludedApp) return;
+        if (_paused || _isPassword || _isExcludedApp || _isSnoozedApp) return;
 
         Win32Interop.MaskAltMenuActivation();
 
@@ -314,6 +333,7 @@ public sealed class TypingCoordinator : IDisposable
 
     public void SyncExternalDraftText(string text)
     {
+        _suppressNextExternalContextSync = false;
         _session.SetBufferFromExternalContext(text);
         _reviewedDraftSnapshot = "";
         _idleScannedSnapshot = "";
@@ -321,6 +341,222 @@ public sealed class TypingCoordinator : IDisposable
         CloseDraftReview();
         SchedulePrediction();
         _caretTracker.RequestProbe(includeContextSync: false);
+    }
+
+    public void SetShortcuts(ShortcutConfig? config)
+    {
+        var next = config ?? new ShortcutConfig();
+        next.Normalize();
+        _shortcutConfig = next;
+        _shortcuts = next.Compile();
+    }
+
+    // Hard manual buffer reset (default Alt+Q): empties TextSession, resets neural caches,
+    // clears pending lookback/draft state, and blocks the next UIA probe from re-importing old text.
+    public void ResetContextNow(bool showToast = true, bool releaseAltFirst = false)
+    {
+        if (releaseAltFirst)
+            Win32Interop.MaskAltMenuActivation();
+
+        _idleDraftScanTimer.Stop();
+        _suppressNextExternalContextSync = true;
+        _session.Clear();
+        _engine.ResetNeuralCaches();
+        _reviewedDraftSnapshot = "";
+        _idleScannedSnapshot = "";
+        _suppressedAutoFixWords.Clear();
+        _selectedIndex = 0;
+        ClearActiveLookback();
+        CloseDraftReview();
+        ClearVolatileFlags();
+        DismissRequested?.Invoke();
+
+        if (showToast && !_isSnoozedApp)
+        {
+            FeedbackToastRequested?.Invoke(new FeedbackToastEvent(
+                "CONTEXT RESET",
+                "Buffer cleared",
+                "Fresh context from next key",
+                IsPositive: true));
+        }
+    }
+
+    // Summon / Wake shortcut (default Alt+Space): un-snoozes the active app if snoozed,
+    // syncs text before the caret if the buffer is empty, and forces the active overlay into view.
+    public void SummonOverlayNow(bool releaseAltFirst = false)
+    {
+        if (releaseAltFirst)
+            Win32Interop.MaskAltMenuActivation();
+
+        if (_paused || _isPassword || _isExcludedApp) return;
+
+        IntPtr fg = Win32Interop.GetForegroundWindow();
+        string fgProc = NormalizeProc(Win32Interop.GetForegroundProcessName(fg));
+        if (fgProc.Length > 0)
+            RefreshForegroundExclusion(fgProc, fg);
+
+        bool wasSnoozed = false;
+        string targetToWake = ResolveSnoozeTargetProcess(fgProc);
+        if (!string.IsNullOrEmpty(targetToWake) && WakeSnoozedApp(targetToWake))
+            wasSnoozed = true;
+        if (fgProc.Length > 0 && !fgProc.Equals(targetToWake, StringComparison.OrdinalIgnoreCase) && WakeSnoozedApp(fgProc))
+            wasSnoozed = true;
+
+        _suppressNextExternalContextSync = false;
+        if (_session.BufferText.Length == 0)
+        {
+            string? uiaBefore = CaretAndContextTracker.TryReadFocusedDraftBeforeCaret(160);
+            if (!string.IsNullOrEmpty(uiaBefore))
+                _session.SetBufferFromExternalContext(uiaBefore);
+        }
+
+        _caretTracker.RequestProbe(includeContextSync: false);
+        SchedulePrediction(forceReveal: true);
+
+        if (wasSnoozed)
+        {
+            FeedbackToastRequested?.Invoke(new FeedbackToastEvent(
+                "AWAKE",
+                $"Resumed in {targetToWake}",
+                "Overlay restored",
+                IsPositive: true));
+        }
+    }
+
+    public void SnoozeCurrentTargetApp()
+    {
+        if (_paused) return;
+
+        IntPtr fg = Win32Interop.GetForegroundWindow();
+        string fgProc = NormalizeProc(Win32Interop.GetForegroundProcessName(fg));
+        string target = ResolveSnoozeTargetProcess(fgProc);
+        if (string.IsNullOrEmpty(target))
+            return;
+
+        uint pid = 0;
+        if (fg != IntPtr.Zero && fgProc.Equals(target, StringComparison.OrdinalIgnoreCase))
+            _ = Win32Interop.GetWindowThreadProcessId(fg, out pid);
+
+        int minutes = _shortcuts.SnoozeDurationMinutes;
+        DateTime expires = DateTime.UtcNow.AddMinutes(minutes);
+        lock (_excludeLock)
+        {
+            _snoozedApps[target] = new SnoozedAppInfo(target, pid, expires);
+        }
+
+        RefreshForegroundExclusion(_currentForegroundProcess.Length > 0 ? _currentForegroundProcess : fgProc, fg);
+        SnoozeStateChanged?.Invoke();
+
+        string wakeKey = _shortcutConfig.SummonOverlay;
+        OverlayWindowBase.ShowLaunchToast(
+            $"Snoozed in {target} ({minutes}m)",
+            $"Press {wakeKey} anytime to bring qtype back",
+            ThemePalette.Create(ThemePreference.Auto, GlassLevel.Frosted86),
+            System.Windows.Media.Color.FromRgb(0xF5, 0xA6, 0x23));
+    }
+
+    public bool WakeSnoozedApp(string? processName)
+    {
+        string norm = NormalizeProc(processName);
+        if (norm.Length == 0) return false;
+        bool removed;
+        lock (_excludeLock)
+        {
+            removed = _snoozedApps.Remove(norm);
+        }
+        if (removed)
+        {
+            RefreshForegroundExclusion(_currentForegroundProcess);
+            SnoozeStateChanged?.Invoke();
+        }
+        return removed;
+    }
+
+    public bool IsProcessSnoozed(string? processName, out TimeSpan remaining)
+    {
+        remaining = TimeSpan.Zero;
+        string norm = NormalizeProc(processName);
+        if (norm.Length == 0) return false;
+
+        bool expired = false;
+        lock (_excludeLock)
+        {
+            if (!_snoozedApps.TryGetValue(norm, out var info))
+                return false;
+
+            if (DateTime.UtcNow >= info.ExpiresUtc ||
+                (info.ProcessId != 0 && !IsPidAlive(info.ProcessId, norm)))
+            {
+                _snoozedApps.Remove(norm);
+                expired = true;
+            }
+            else
+            {
+                remaining = info.Remaining;
+                return true;
+            }
+        }
+
+        if (expired)
+            _dispatcher.BeginInvoke(() => SnoozeStateChanged?.Invoke());
+        return false;
+    }
+
+    public IReadOnlyList<SnoozedAppInfo> GetActiveSnoozedApps()
+    {
+        var active = new List<SnoozedAppInfo>();
+        List<string>? expired = null;
+        DateTime now = DateTime.UtcNow;
+
+        lock (_excludeLock)
+        {
+            foreach (var (key, info) in _snoozedApps)
+            {
+                if (now >= info.ExpiresUtc || (info.ProcessId != 0 && !IsPidAlive(info.ProcessId, info.ProcessName)))
+                {
+                    expired ??= [];
+                    expired.Add(key);
+                }
+                else
+                {
+                    active.Add(info);
+                }
+            }
+
+            if (expired is not null)
+            {
+                foreach (string k in expired)
+                    _snoozedApps.Remove(k);
+            }
+        }
+
+        active.Sort((a, b) => a.ExpiresUtc.CompareTo(b.ExpiresUtc));
+        return active;
+    }
+
+    private string ResolveSnoozeTargetProcess(string fgProc)
+    {
+        if (_playgroundFocused)
+            return "qtype";
+        if (!string.IsNullOrEmpty(fgProc) && !ShellAndSelfProcesses.Contains(fgProc))
+            return fgProc;
+        if (!string.IsNullOrEmpty(_lastTargetProcess))
+            return _lastTargetProcess;
+        return fgProc;
+    }
+
+    private static bool IsPidAlive(uint pid, string expectedNormProc)
+    {
+        try
+        {
+            using var p = System.Diagnostics.Process.GetProcessById((int)pid);
+            if (p.HasExited) return false;
+            return NormalizeProc(p.ProcessName).Equals(expectedNormProc, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public void SetPaused(bool paused)
@@ -488,7 +724,7 @@ public sealed class TypingCoordinator : IDisposable
         return s.Trim();
     }
 
-    private void RefreshForegroundExclusion(string procName)
+    private void RefreshForegroundExclusion(string procName, IntPtr fgHwnd = default)
     {
         string norm = NormalizeProc(procName);
         _currentForegroundProcess = norm;
@@ -497,11 +733,16 @@ public sealed class TypingCoordinator : IDisposable
             _lastTargetProcess = norm;
 
         bool excluded = IsProcessExcluded(norm);
-        bool wasExcluded = _isExcludedApp;
+        bool snoozed = IsProcessSnoozed(norm, out _);
+        // If a new instance of the app launched with a different PID while the old PID is still running,
+        // keep snooze process-wide; if the old PID exited, IsProcessSnoozed already pruned it above.
+        bool wasSuppressed = _isExcludedApp || _isSnoozedApp;
         _isExcludedApp = excluded;
+        _isSnoozedApp = snoozed;
+        bool nowSuppressed = excluded || snoozed;
         RefreshSendGuardTargetFlag();
 
-        if (excluded && !wasExcluded)
+        if (nowSuppressed && !wasSuppressed)
         {
             _idleDraftScanTimer.Stop();
             _session.Clear();
@@ -510,6 +751,9 @@ public sealed class TypingCoordinator : IDisposable
             ClearVolatileFlags();
             DismissRequested?.Invoke();
         }
+
+        if (nowSuppressed != wasSuppressed)
+            ActiveTargetSuppressedChanged?.Invoke(nowSuppressed);
 
         TargetAppStatusChanged?.Invoke(_lastTargetProcess, IsProcessExcluded(_lastTargetProcess));
     }
@@ -548,6 +792,7 @@ public sealed class TypingCoordinator : IDisposable
         if (clamped != _selectedIndex)
         {
             _selectedIndex = clamped;
+            UpdateVolatileFlags();
             SelectionChanged?.Invoke(_selectedIndex);
         }
     }
@@ -782,7 +1027,7 @@ public sealed class TypingCoordinator : IDisposable
 
     private void OnIdleDraftTimerFired()
     {
-        if (!_protoDraftReview || !_protoDraftIdleScan || _paused || _isPassword || _isExcludedApp || _draftReviewVisible)
+        if (!_protoDraftReview || !_protoDraftIdleScan || _paused || _isPassword || _isExcludedApp || _isSnoozedApp || _draftReviewVisible)
             return;
 
         string draft = _session.BufferText;
@@ -1055,43 +1300,114 @@ public sealed class TypingCoordinator : IDisposable
         bool win = Win32Interop.IsKeyDown(Win32Interop.VK_LWIN) ||
                    Win32Interop.IsKeyDown(Win32Interop.VK_RWIN);
 
-        // Global Pause/Resume toggle: Ctrl+Shift+Space.
-        if (vk == Win32Interop.VK_SPACE && ctrl && shift && !alt && !win)
+        var sc = _shortcuts;
+
+        // Global Pause/Resume toggle (default Ctrl+Shift+Space).
+        if (sc.ToggleGlobalPause.Matches(vk, ctrl, alt, shift, win))
         {
             SwallowKey(vk);
             _dispatcher.BeginInvoke(TogglePaused);
             return (IntPtr)1;
         }
 
-        // Global Mode Cycle shortcut: Ctrl+Shift+M.
-        if (vk == (uint)'M' && ctrl && shift && !alt && !win)
+        // Global Mode Cycle shortcut (default Ctrl+Shift+M).
+        if (sc.CycleDisplayMode.Matches(vk, ctrl, alt, shift, win))
         {
             SwallowKey(vk);
             _dispatcher.BeginInvoke(() => CycleModeRequested?.Invoke());
             return (IntPtr)1;
         }
 
-        // Global Open Settings shortcut: Ctrl+Shift+O.
-        if (vk == (uint)'O' && ctrl && shift && !alt && !win)
+        // Global Open Settings shortcut (default Ctrl+Shift+O).
+        if (sc.OpenSettings.Matches(vk, ctrl, alt, shift, win))
         {
             SwallowKey(vk);
             _dispatcher.BeginInvoke(() => OpenSettingsRequested?.Invoke());
             return (IntPtr)1;
         }
 
-        // Prototype 3 manual Whole-Draft Typo Scan shortcut: Ctrl+Shift+K.
-        if (vk == (uint)'K' && ctrl && shift && !alt && !win)
+        if (_paused || _isPassword || _isExcludedApp || win)
+            return Win32Interop.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
+
+        // Summon / Wake overlay shortcut (default Alt+Space; swallowed so Windows titlebar System Menu never pops).
+        // Evaluated before _isSnoozedApp so pressing Alt+Space immediately wakes a snoozed app.
+        if (sc.SummonOverlay.Matches(vk, ctrl, alt, shift, win))
+        {
+            SwallowKey(vk);
+            bool usedAlt = alt;
+            _dispatcher.BeginInvoke(() => SummonOverlayNow(releaseAltFirst: usedAlt));
+            return (IntPtr)1;
+        }
+
+        // Hard Context Reset shortcut (default Alt+Q; strict !ctrl leaves Czech AltGr+Q '\' intact).
+        if (sc.ResetContext.Matches(vk, ctrl, alt, shift, win))
+        {
+            SwallowKey(vk);
+            bool usedAlt = alt;
+            _dispatcher.BeginInvoke(() => ResetContextNow(showToast: true, releaseAltFirst: usedAlt));
+            return (IntPtr)1;
+        }
+
+        // Double-Esc (Esc, Esc within DoubleEscWindowMs) temporarily snoozes qtype in the current app.
+        // Single Esc only swallows when a qtype popup is visible, so normal Esc in apps stays untouched.
+        if (vk == Win32Interop.VK_ESCAPE && !ctrl && !alt && !shift)
+        {
+            long nowTick = Environment.TickCount64;
+            long prevEsc = Interlocked.Exchange(ref _lastEscPressTick, nowTick);
+            if (sc.DoubleEscSnoozeEnabled && !_isSnoozedApp && prevEsc > 0 && (nowTick - prevEsc) <= sc.DoubleEscWindowMs)
+            {
+                Interlocked.Exchange(ref _lastEscPressTick, 0);
+                SwallowKey(vk);
+                _emojiMode = false;
+                _overlayVisible = false;
+                _lookbackActive = false;
+                _draftReviewVisible = false;
+                _autoSpacePending = false;
+                _dispatcher.BeginInvoke(SnoozeCurrentTargetApp);
+                return (IntPtr)1;
+            }
+
+            if (_draftReviewVisible)
+            {
+                SwallowKey(vk);
+                _draftReviewVisible = false;
+                _dispatcher.BeginInvoke(() => CloseDraftReview(markReviewed: true));
+                return (IntPtr)1;
+            }
+
+            if (_overlayVisible || _lookbackActive)
+            {
+                SwallowKey(vk);
+                _emojiMode = false;
+                _overlayVisible = false;
+                _lookbackActive = false;
+                _autoSpacePending = false;
+                _dispatcher.BeginInvoke(() =>
+                {
+                    ClearActiveLookback();
+                    DismissRequested?.Invoke();
+                });
+                return (IntPtr)1;
+            }
+        }
+        else
+        {
+            Interlocked.Exchange(ref _lastEscPressTick, 0);
+        }
+
+        if (_isSnoozedApp)
+            return Win32Interop.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
+
+        // Prototype 3 manual Whole-Draft Typo Scan shortcut (default Ctrl+Shift+K).
+        if (sc.ScanDraft.Matches(vk, ctrl, alt, shift, win))
         {
             SwallowKey(vk);
             _dispatcher.BeginInvoke(TriggerManualDraftScan);
             return (IntPtr)1;
         }
 
-        if (_paused || _isPassword || _isExcludedApp || win)
-            return Win32Interop.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
-
-        // Quick emojis toggle: Alt+M (strictly excluding Ctrl so Czech AltGr stays untouched).
-        if (vk == (uint)'M' && alt && !ctrl && !shift)
+        // Quick emojis toggle (default Alt+M; strict !ctrl leaves Czech AltGr untouched).
+        if (sc.QuickEmojis.Matches(vk, ctrl, alt, shift, win))
         {
             SwallowKey(vk);
             _dispatcher.BeginInvoke(ToggleEmojiMode);
@@ -1129,40 +1445,34 @@ public sealed class TypingCoordinator : IDisposable
                 }
             }
 
-            // Alt+L learns/keeps the first listed word as legitimate personal vocabulary.
-            if (alt && !ctrl && !shift && vk == (uint)'L')
+            // LearnWord chord (default Alt+L) learns/keeps the first listed word as legitimate personal vocabulary.
+            if (sc.LearnWord.Matches(vk, ctrl, alt, shift, win))
             {
                 SwallowKey(vk);
-                _dispatcher.BeginInvoke(() => KeepDraftIssueWord(0, releaseAltFirst: true));
-                return (IntPtr)1;
-            }
-
-            // Esc dismisses Draft Review and marks the current draft reviewed.
-            if (vk == Win32Interop.VK_ESCAPE && !ctrl && !alt && !shift)
-            {
-                SwallowKey(vk);
-                _draftReviewVisible = false;
-                _dispatcher.BeginInvoke(() => CloseDraftReview(markReviewed: true));
+                bool usedAlt = alt;
+                _dispatcher.BeginInvoke(() => KeepDraftIssueWord(0, releaseAltFirst: usedAlt));
                 return (IntPtr)1;
             }
         }
 
         // ---------------- Prototype 1 Lookback Retroactive Hotkeys ----------------
-        if (_lookbackActive && alt && !ctrl && !shift)
+        if (_lookbackActive)
         {
-            // Alt+Backspace reaches back across trailing words and fixes the flagged typo in place.
-            if (vk == Win32Interop.VK_BACK && _lookbackHasFix)
+            // LookbackFix chord (default Alt+Backspace) reaches back across trailing words and fixes the flagged typo in place.
+            if (_lookbackHasFix && sc.LookbackFix.Matches(vk, ctrl, alt, shift, win))
             {
                 SwallowKey(vk);
-                _dispatcher.BeginInvoke(() => ApplyLookbackFix(0, releaseAltFirst: true));
+                bool usedAlt = alt;
+                _dispatcher.BeginInvoke(() => ApplyLookbackFix(0, releaseAltFirst: usedAlt));
                 return (IntPtr)1;
             }
 
-            // Alt+L adds the flagged word to personal-overrides.json so it never flags again.
-            if (vk == (uint)'L')
+            // LearnWord chord (default Alt+L) adds the flagged word to personal-overrides.json so it never flags again.
+            if (sc.LearnWord.Matches(vk, ctrl, alt, shift, win))
             {
                 SwallowKey(vk);
-                _dispatcher.BeginInvoke(() => LearnActiveLookbackWord(releaseAltFirst: true));
+                bool usedAlt = alt;
+                _dispatcher.BeginInvoke(() => LearnActiveLookbackWord(releaseAltFirst: usedAlt));
                 return (IntPtr)1;
             }
         }
@@ -1213,22 +1523,6 @@ public sealed class TypingCoordinator : IDisposable
                 });
                 return (IntPtr)1;
             }
-        }
-
-        // Escape dismisses any visible suggestion or lookback popup cleanly without closing target dialogs.
-        if (vk == Win32Interop.VK_ESCAPE && !ctrl && !alt && !shift && (_overlayVisible || _lookbackActive))
-        {
-            SwallowKey(vk);
-            _emojiMode = false;
-            _overlayVisible = false;
-            _lookbackActive = false;
-            _autoSpacePending = false;
-            _dispatcher.BeginInvoke(() =>
-            {
-                ClearActiveLookback();
-                DismissRequested?.Invoke();
-            });
-            return (IntPtr)1;
         }
 
         // Option 1: Smart auto-space handling right after accepting a suggestion.
@@ -1328,6 +1622,7 @@ public sealed class TypingCoordinator : IDisposable
         if (_isPointInsideOverlay?.Invoke(screenPxX, screenPxY) == true)
             return;
 
+        _suppressNextExternalContextSync = false;
         _idleDraftScanTimer.Stop();
         _session.Clear();
         _reviewedDraftSnapshot = "";
@@ -1363,7 +1658,8 @@ public sealed class TypingCoordinator : IDisposable
         {
             _lastForegroundHwnd = fg;
             string fgProc = Win32Interop.GetForegroundProcessName(fg);
-            RefreshForegroundExclusion(fgProc);
+            RefreshForegroundExclusion(fgProc, fg);
+            _suppressNextExternalContextSync = false;
             _idleDraftScanTimer.Stop();
             _session.Clear();
             _reviewedDraftSnapshot = "";
@@ -1375,8 +1671,13 @@ public sealed class TypingCoordinator : IDisposable
             _autoSpacePending = false;
             _caretTracker.RequestProbe(includeContextSync: true);
         }
+        else if (_isSnoozedApp && !IsProcessSnoozed(_currentForegroundProcess, out _))
+        {
+            // Snooze timer expired while remaining inside the same window.
+            RefreshForegroundExclusion(_currentForegroundProcess, fg);
+        }
 
-        if (_isExcludedApp) return;
+        if (_isExcludedApp || _isSnoozedApp) return;
 
         if (_draftReviewVisible)
             CloseDraftReview();
@@ -1391,10 +1692,17 @@ public sealed class TypingCoordinator : IDisposable
                 SchedulePrediction();
                 _caretTracker.RequestProbe(includeContextSync: false);
             }
-            else if (vk is (uint)'A' or (uint)'V' or (uint)'X' or (uint)'Z' or (uint)'Y')
+            else if (vk is (uint)'A' or (uint)'V' or (uint)'X' or (uint)'Z' or (uint)'Y'
+                        or (uint)'K' or (uint)'T' or (uint)'W' or (uint)'L' or (uint)'N'
+                        or (uint)'F' or (uint)'R' or Win32Interop.VK_TAB)
             {
+                // Also clear stale buffer on in-app chat/tab/URL navigation shortcuts
+                // (Ctrl+K Signal/Discord chat jump, Ctrl+T/W/L/R/Tab browser tabs & URL bar, Ctrl+F find).
+                _suppressNextExternalContextSync = false;
                 _idleDraftScanTimer.Stop();
                 _session.Clear();
+                _reviewedDraftSnapshot = "";
+                _idleScannedSnapshot = "";
                 ClearActiveLookback();
                 CloseDraftReview();
                 _selectedIndex = 0;
@@ -1412,6 +1720,16 @@ public sealed class TypingCoordinator : IDisposable
 
         switch (vk)
         {
+            case Win32Interop.VK_ESCAPE:
+                // Single Esc passed through to the app (e.g. closing an in-app search/reply bar): clear stale prefix.
+                _idleDraftScanTimer.Stop();
+                _session.Clear();
+                ClearActiveLookback();
+                _selectedIndex = 0;
+                ClearVolatileFlags();
+                _caretTracker.RequestProbe(includeContextSync: true);
+                return;
+
             case Win32Interop.VK_BACK:
                 _session.OnBackspace();
                 _selectedIndex = 0;
@@ -1481,6 +1799,7 @@ public sealed class TypingCoordinator : IDisposable
                     committedBefore = before;
             }
 
+            _suppressNextExternalContextSync = false;
             _session.AppendTypedText(translated);
             _selectedIndex = 0;
             ValidateActiveLookback();
@@ -1525,7 +1844,7 @@ public sealed class TypingCoordinator : IDisposable
 
             _dispatcher.BeginInvoke(() =>
             {
-                if (_paused || _isPassword || _isExcludedApp) return;
+                if (_paused || _isPassword || _isExcludedApp || _isSnoozedApp) return;
 
                 if (_protoAudioTick)
                     SoftTickPlayer.PlayUnknownWordTick();
@@ -1635,10 +1954,10 @@ public sealed class TypingCoordinator : IDisposable
     private void OnCaretProbeUpdated(CaretProbeResult probe)
     {
         if (!string.IsNullOrEmpty(probe.ProcessName))
-            RefreshForegroundExclusion(probe.ProcessName);
+            RefreshForegroundExclusion(probe.ProcessName, probe.ForegroundHwnd);
 
         _isPassword = probe.IsPassword;
-        if (probe.IsPassword || _isExcludedApp)
+        if (probe.IsPassword || _isExcludedApp || _isSnoozedApp)
         {
             _idleDraftScanTimer.Stop();
             _session.Clear();
@@ -1649,7 +1968,21 @@ public sealed class TypingCoordinator : IDisposable
             return;
         }
 
-        if (_session.BufferText.Length == 0 && !string.IsNullOrEmpty(probe.ContextBeforeCaret))
+        // If focus jumped to a different UIA text input inside the same window (e.g. search bar -> chat composer),
+        // drop the old input's stale words before syncing the new field.
+        if (probe.FocusElementChanged)
+        {
+            _suppressNextExternalContextSync = false;
+            _session.Clear();
+            _reviewedDraftSnapshot = "";
+            _idleScannedSnapshot = "";
+            ClearActiveLookback();
+            CloseDraftReview();
+        }
+
+        if (!_suppressNextExternalContextSync &&
+            _session.BufferText.Length == 0 &&
+            !string.IsNullOrEmpty(probe.ContextBeforeCaret))
         {
             _session.SetBufferFromExternalContext(probe.ContextBeforeCaret);
             SchedulePrediction();
@@ -1658,9 +1991,10 @@ public sealed class TypingCoordinator : IDisposable
         CaretUpdated?.Invoke(probe);
     }
 
-    private void SchedulePrediction()
+    private void SchedulePrediction(bool forceReveal = false)
     {
-        if (_paused || _isPassword || _isExcludedApp || _emojiMode) return;
+        if (_paused || _isPassword || _isExcludedApp || _isSnoozedApp || (_emojiMode && !forceReveal)) return;
+        if (forceReveal) _emojiMode = false;
         var parsed = _session.ParseCurrent();
         string fullBuffer = _session.BufferText;
         string reviewedSnap = _reviewedDraftSnapshot;
@@ -1674,6 +2008,7 @@ public sealed class TypingCoordinator : IDisposable
         {
             if (Volatile.Read(ref _predictGeneration) != gen) return;
             var snap = _engine.PredictForParsed(parsed, limit);
+            if (forceReveal) snap = snap with { ForceReveal = true };
             if (Volatile.Read(ref _predictGeneration) != gen) return;
 
             ScoredSuggestion fixCandidate = default;
@@ -1717,7 +2052,7 @@ public sealed class TypingCoordinator : IDisposable
 
             _dispatcher.BeginInvoke(() =>
             {
-                if (Volatile.Read(ref _predictGeneration) != gen || _paused || _isPassword || _isExcludedApp || _emojiMode) return;
+                if (Volatile.Read(ref _predictGeneration) != gen || _paused || _isPassword || _isExcludedApp || _isSnoozedApp || (_emojiMode && !forceReveal)) return;
                 _currentSnapshot = snap;
                 if (_selectedIndex >= snap.Items.Count) _selectedIndex = 0;
                 _spaceAutoFixPending = canAutoFix;
@@ -1732,11 +2067,7 @@ public sealed class TypingCoordinator : IDisposable
     {
         var snap = _currentSnapshot;
         _currentSuggestionCount = snap.Items.Count;
-        _hasActionableTop = snap.Items.Count > 0 && !snap.IsTechnical &&
-            (snap.TopKind == SuggestionKind.Emoji ||
-             (!string.IsNullOrEmpty(snap.Prefix)
-                 ? !string.Equals(snap.Items[0].Word, snap.Prefix, StringComparison.Ordinal)
-                 : snap.HasPreviousWord));
+        _hasActionableTop = snap.IsIndexActionable(_selectedIndex);
         _undoAutoFixPending = _session.CanUndoAutoFix(TimeSpan.FromSeconds(4.5));
         if (!_autoFixOnSpace && !_protoTwoTierAutoFix) _spaceAutoFixPending = false;
     }

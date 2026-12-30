@@ -118,10 +118,17 @@ internal sealed class DraftReviewWindow : OverlayWindowBase
         _surfaceBorder.BorderBrush = new SolidColorBrush(border);
 
         // 1. Header
+        var headerGrid = new Grid
+        {
+            Margin = new Thickness(0, 0, 0, 7),
+        };
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
         var headerRow = new StackPanel
         {
             Orientation = WpfOrientation.Horizontal,
-            Margin = new Thickness(0, 0, 0, 7),
+            VerticalAlignment = VerticalAlignment.Center,
         };
         var badge = new Border
         {
@@ -151,7 +158,15 @@ internal sealed class DraftReviewWindow : OverlayWindowBase
             Foreground = _palette.TextMutedBrush,
             VerticalAlignment = VerticalAlignment.Center,
         });
-        _bodyStack.Children.Add(headerRow);
+
+        var snoozeBtn = BuildSnoozeCloseButton(() => _palette, () => _coordinator.SnoozeCurrentTargetApp(), out _);
+        snoozeBtn.Margin = new Thickness(8, 0, -4, 0);
+
+        Grid.SetColumn(headerRow, 0);
+        Grid.SetColumn(snoozeBtn, 1);
+        headerGrid.Children.Add(headerRow);
+        headerGrid.Children.Add(snoozeBtn);
+        _bodyStack.Children.Add(headerGrid);
 
         // 2. Issue rows (cap display at 6 rows so huge pastes never overflow screen)
         int displayCount = Math.Min(6, state.Issues.Count);

@@ -276,6 +276,10 @@ internal sealed class LookbackWhisperWindow : OverlayWindowBase
         };
         mainRow.Children.Add(keepChip);
 
+        var snoozeBtn = BuildSnoozeCloseButton(() => _palette, () => _coordinator.SnoozeCurrentTargetApp(), out _);
+        snoozeBtn.Margin = new Thickness(6, 0, -4, 0);
+        mainRow.Children.Add(snoozeBtn);
+
         _bodyStack.Children.Add(mainRow);
 
         // Secondary alternate candidates if available

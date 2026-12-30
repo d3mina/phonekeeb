@@ -33,6 +33,8 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
     private readonly Border _badgePill;
     private readonly TextBlock _badgeText;
     private readonly TextBlock _langLabel;
+    private readonly Border _snoozeBtn;
+    private readonly TextBlock _snoozeGlyph;
     private readonly StackPanel _rowsPanel;
     private readonly Border _footerBar;
     private readonly TextBlock _footerText;
@@ -101,10 +103,24 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
             VerticalAlignment = VerticalAlignment.Center,
         };
 
+        _snoozeBtn = BuildSnoozeCloseButton(
+            () => _palette,
+            () => _coordinator.SnoozeCurrentTargetApp(),
+            out _snoozeGlyph);
+        _snoozeBtn.Margin = new Thickness(6, 0, -4, 0);
+
+        var rightHeader = new StackPanel
+        {
+            Orientation = WpfOrientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        rightHeader.Children.Add(_langLabel);
+        rightHeader.Children.Add(_snoozeBtn);
+
         Grid.SetColumn(leftHeader, 0);
-        Grid.SetColumn(_langLabel, 1);
+        Grid.SetColumn(rightHeader, 1);
         headerGrid.Children.Add(leftHeader);
-        headerGrid.Children.Add(_langLabel);
+        headerGrid.Children.Add(rightHeader);
         _headerBar.Child = headerGrid;
 
         _rowsPanel = new StackPanel
@@ -151,6 +167,7 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
         _headerBar.BorderBrush = palette.DividerBrush;
         _footerBar.BorderBrush = palette.DividerBrush;
         _langLabel.Foreground = palette.TextMutedBrush;
+        _snoozeGlyph.Foreground = palette.TextMutedBrush;
         _footerText.Foreground = palette.TextMutedBrush;
         UpdateHeader(_lastSnapshot);
         RebuildRows(_lastSnapshot);
@@ -162,8 +179,8 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
         _selectedIndex = Math.Clamp(_coordinator.SelectedIndex, 0, Math.Max(0, snapshot.Items.Count - 1));
 
         bool isEmoji = snapshot.TopKind == SuggestionKind.Emoji;
-        bool shouldShow = snapshot.HasSuggestions && !snapshot.IsTechnical &&
-            (isEmoji || !string.IsNullOrEmpty(snapshot.Prefix) || snapshot.HasPreviousWord);
+        bool shouldShow = snapshot.HasAnyActionableSuggestion && !snapshot.IsTechnical &&
+            (isEmoji || snapshot.ForceReveal || !string.IsNullOrEmpty(snapshot.Prefix) || snapshot.HasPreviousWord);
 
         if (!shouldShow)
         {
@@ -301,6 +318,8 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
             var item = snapshot.Items[i];
             int idx = i;
             bool selected = i == _selectedIndex;
+            bool isActionable = snapshot.IsIndexActionable(i);
+            bool selectedActive = selected && isActionable;
 
             MediaColor rowAccent = snapshot.TopKind switch
             {
@@ -315,7 +334,7 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
                 _ => _palette.AccentTintColor,
             };
 
-            var normalBg = selected ? new SolidColorBrush(rowTint) : MediaBrushes.Transparent;
+            var normalBg = selectedActive ? new SolidColorBrush(rowTint) : MediaBrushes.Transparent;
             var rowBorder = new Border
             {
                 Height = isEmoji ? 28 : 31,
@@ -336,7 +355,7 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
                 Width = 3,
                 Height = 16,
                 CornerRadius = new CornerRadius(2),
-                Background = selected ? new SolidColorBrush(rowAccent) : MediaBrushes.Transparent,
+                Background = selectedActive ? new SolidColorBrush(rowAccent) : MediaBrushes.Transparent,
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = WpfHorizontalAlignment.Left,
             };
@@ -385,19 +404,22 @@ internal sealed class PopupListWindow : OverlayWindowBase, IPrototypeWindow
                 MinWidth = 26,
                 Height = 18,
                 CornerRadius = new CornerRadius(5),
-                Background = selected ? new SolidColorBrush(MediaColor.FromArgb(0x28, rowAccent.R, rowAccent.G, rowAccent.B)) : _palette.KeyBadgeBgBrush,
-                BorderBrush = selected ? new SolidColorBrush(MediaColor.FromArgb(0x55, rowAccent.R, rowAccent.G, rowAccent.B)) : _palette.KeyBadgeBorderBrush,
+                Background = selectedActive ? new SolidColorBrush(MediaColor.FromArgb(0x28, rowAccent.R, rowAccent.G, rowAccent.B)) : _palette.KeyBadgeBgBrush,
+                BorderBrush = selectedActive ? new SolidColorBrush(MediaColor.FromArgb(0x55, rowAccent.R, rowAccent.G, rowAccent.B)) : _palette.KeyBadgeBorderBrush,
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(5, 0, 5, 0),
                 VerticalAlignment = VerticalAlignment.Center,
             };
+            string badgeLabel = selected
+                ? (isActionable ? "Tab" : "✓")
+                : (isActionable ? $"Alt+{i + 1}" : "✓");
             keyBadge.Child = new TextBlock
             {
-                Text = selected ? "Tab" : $"Alt+{i + 1}",
+                Text = badgeLabel,
                 FontSize = 9.5,
                 FontWeight = FontWeights.SemiBold,
                 FontFamily = new MediaFontFamily("Consolas, Cascadia Mono, Segoe UI"),
-                Foreground = selected ? new SolidColorBrush(rowAccent) : _palette.TextMutedBrush,
+                Foreground = selectedActive ? new SolidColorBrush(rowAccent) : _palette.TextMutedBrush,
                 HorizontalAlignment = WpfHorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
             };

@@ -111,11 +111,14 @@ internal sealed class SettingsWindow : Window
     private readonly TextBlock _resetEmojisText;
     private readonly WrapPanel _emojiPreviewPanel;
 
-    // Excluded apps controls
+    // Excluded & snoozed apps controls
     private readonly Border _lastAppBar;
     private readonly TextBlock _lastAppLabel;
+    private readonly Border _snoozeLastAppBtn;
+    private readonly TextBlock _snoozeLastAppBtnText;
     private readonly Border _toggleLastAppBtn;
     private readonly TextBlock _toggleLastAppBtnText;
+    private readonly WrapPanel _snoozedChipsPanel;
     private readonly Border _addAppWrap;
     private readonly WpfTextBox _addAppBox;
     private readonly Border _addAppBtn;
@@ -605,8 +608,8 @@ internal sealed class SettingsWindow : Window
         var excludeSection = MakeSectionCard(new Thickness(0, 0, 0, 4), new Thickness(16, 14, 16, 14));
         var excludeStack = new StackPanel();
         excludeStack.Children.Add(MakeSectionHeader(
-            "Paused Apps (Terminals & IDEs)",
-            "qtype stays out of the way in these apps so Tab belongs to your IDE or shell. Click × to re-enable."));
+            "Snoozed & Paused Apps",
+            "Esc, Esc (or clicking × on any popup) snoozes qtype in that app for 30m; Alt+Space wakes it back up. Permanent Paused Apps stay off until removed."));
 
         _lastAppBar = new Border
         {
@@ -617,20 +620,29 @@ internal sealed class SettingsWindow : Window
         var lastAppGrid = new Grid();
         lastAppGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         lastAppGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        lastAppGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _lastAppLabel = new TextBlock
         {
             Text = "Last active app: none yet",
             FontSize = 12,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        _snoozeLastAppBtn = MakeActionPill("Snooze 30m", out _snoozeLastAppBtnText, ToggleLastActiveAppSnooze);
+        _snoozeLastAppBtn.Margin = new Thickness(6, 0, 6, 0);
+        _snoozeLastAppBtn.Visibility = Visibility.Collapsed;
         _toggleLastAppBtn = MakeActionPill("Ignore app", out _toggleLastAppBtnText, ToggleLastActiveAppExclusion);
         _toggleLastAppBtn.Visibility = Visibility.Collapsed;
         Grid.SetColumn(_lastAppLabel, 0);
-        Grid.SetColumn(_toggleLastAppBtn, 1);
+        Grid.SetColumn(_snoozeLastAppBtn, 1);
+        Grid.SetColumn(_toggleLastAppBtn, 2);
         lastAppGrid.Children.Add(_lastAppLabel);
+        lastAppGrid.Children.Add(_snoozeLastAppBtn);
         lastAppGrid.Children.Add(_toggleLastAppBtn);
         _lastAppBar.Child = lastAppGrid;
         excludeStack.Children.Add(_lastAppBar);
+
+        _snoozedChipsPanel = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
+        excludeStack.Children.Add(_snoozedChipsPanel);
 
         var addRow = new Grid { Margin = new Thickness(0, 0, 0, 8) };
         addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -746,7 +758,7 @@ internal sealed class SettingsWindow : Window
 
         _shortcutsHint = new TextBlock
         {
-            Text = "Tab accept · Alt+2..8 pick · Alt+M emojis · Alt+Bksp lookback · Ctrl+Shift+K scan draft · Ctrl+Shift+M style",
+            Text = "Tab accept · Alt+Space summon/wake · Alt+Q reset context · Esc,Esc or × snooze app · Alt+M emojis · Ctrl+Shift+M style",
             FontSize = 11,
             VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
@@ -781,6 +793,11 @@ internal sealed class SettingsWindow : Window
         _coordinator.EngineStatusChanged += status => _engineSubText.Text = $"Engine: {status}";
         _coordinator.PauseChanged += _ => RefreshStatusBanner();
         _coordinator.TargetAppStatusChanged += (_, _) => RefreshLastAppBar();
+        _coordinator.SnoozeStateChanged += () =>
+        {
+            RefreshLastAppBar();
+            RebuildSnoozedChips();
+        };
         _coordinator.PersonalOverridesChanged += RebuildPersonalChips;
 
         ApplyPalette(palette);
@@ -869,6 +886,7 @@ internal sealed class SettingsWindow : Window
         StyleActionPill(_previewTickBtn, _previewTickText);
         StyleActionPill(_addPersonalBtn, _addPersonalBtnText);
         StyleActionPill(_resetDockBtn, _resetDockText);
+        StyleActionPill(_snoozeLastAppBtn, _snoozeLastAppBtnText);
         StyleActionPill(_toggleLastAppBtn, _toggleLastAppBtnText);
         StyleActionPill(_addAppBtn, _addAppBtnText);
         StyleActionPill(_resetExcludesBtn, _resetExcludesText);
@@ -904,6 +922,7 @@ internal sealed class SettingsWindow : Window
 
         RefreshLastAppBar();
         RebuildPersonalChips();
+        RebuildSnoozedChips();
         RebuildExcludedChips();
         _settings.EnsureInitialized();
         if (!_emojiInputBox.IsKeyboardFocused)
@@ -1189,16 +1208,64 @@ internal sealed class SettingsWindow : Window
         if (string.IsNullOrEmpty(proc))
         {
             _lastAppLabel.Text = "Last active app: switch to another window and type to detect it";
+            _snoozeLastAppBtn.Visibility = Visibility.Collapsed;
             _toggleLastAppBtn.Visibility = Visibility.Collapsed;
             return;
         }
 
         bool excluded = _coordinator.IsProcessExcluded(proc);
+        bool snoozed = _coordinator.IsProcessSnoozed(proc, out var rem);
+        int minsLeft = Math.Max(1, (int)Math.Ceiling(rem.TotalMinutes));
+
         _lastAppLabel.Text = excluded
-            ? $"Last active app: {proc} (currently paused)"
-            : $"Last active app: {proc} (active)";
+            ? $"Last active app: {proc} (permanently paused)"
+            : snoozed
+                ? $"Last active app: {proc} (snoozed · {minsLeft}m left)"
+                : $"Last active app: {proc} (active)";
+
+        _snoozeLastAppBtnText.Text = snoozed
+            ? $"Wake in {proc}"
+            : $"Snooze {_settings.Shortcuts?.SnoozeDurationMinutes ?? 30}m";
+        _snoozeLastAppBtn.Visibility = excluded ? Visibility.Collapsed : Visibility.Visible;
+
         _toggleLastAppBtnText.Text = excluded ? $"Re-enable in {proc}" : $"Pause in {proc}";
         _toggleLastAppBtn.Visibility = Visibility.Visible;
+    }
+
+    private void ToggleLastActiveAppSnooze()
+    {
+        string proc = AppSettings.NormalizeProcessName(_coordinator.LastTargetProcess);
+        if (string.IsNullOrEmpty(proc)) return;
+
+        if (_coordinator.IsProcessSnoozed(proc, out _))
+            _coordinator.WakeSnoozedApp(proc);
+        else
+            _coordinator.SnoozeCurrentTargetApp();
+
+        RefreshLastAppBar();
+        RebuildSnoozedChips();
+    }
+
+    private void RebuildSnoozedChips()
+    {
+        _snoozedChipsPanel.Children.Clear();
+        var activeSnoozes = _coordinator.GetActiveSnoozedApps();
+        foreach (var info in activeSnoozes)
+        {
+            string captured = info.ProcessName;
+            int mins = Math.Max(1, (int)Math.Ceiling(info.Remaining.TotalMinutes));
+            var chip = BuildRemovableChip(
+                $"Snoozed: {captured} ({mins}m)",
+                isRule: true,
+                tooltip: $"Click or press {_settings.Shortcuts?.SummonOverlay ?? "Alt+Space"} in {captured} to wake now",
+                onRemove: () =>
+                {
+                    _coordinator.WakeSnoozedApp(captured);
+                    RefreshLastAppBar();
+                    RebuildSnoozedChips();
+                });
+            _snoozedChipsPanel.Children.Add(chip);
+        }
     }
 
     private void ToggleLastActiveAppExclusion()
